@@ -1,0 +1,1554 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CAD 工作台 · 参数化出图</title>
+<style>
+/* ===================== Design tokens ===================== */
+:root{
+  --bg:#eceef1;
+  --panel:#ffffff;
+  --panel-2:#f6f7f9;
+  --inset:#f1f3f6;
+  --line:#dde1e7;
+  --line-2:#e9ecf0;
+  --ink:#1a1e24;
+  --ink-2:#525b69;
+  --muted:#8b94a3;
+  --accent:#2563eb;
+  --accent-ink:#1d4ed8;
+  --accent-weak:rgba(37,99,235,.10);
+  --accent-line:rgba(37,99,235,.32);
+  --danger:#dc2626;
+  --danger-weak:rgba(220,38,38,.10);
+  --ok:#0f9d58;
+  --radius:8px;
+  --r-sm:6px;
+  --r-lg:14px;
+  --shadow-sm:0 1px 2px rgba(16,24,40,.05);
+  --shadow:0 1px 2px rgba(16,24,40,.04),0 6px 18px rgba(16,24,40,.06);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+}
+body.theme-dark{
+  --bg:#14171c;
+  --panel:#1c2026;
+  --panel-2:#171a20;
+  --inset:#14171c;
+  --line:#2a3038;
+  --line-2:#222831;
+  --ink:#e7eaee;
+  --ink-2:#a6afbc;
+  --muted:#79838f;
+  --accent:#4f8cff;
+  --accent-ink:#7aa6ff;
+  --accent-weak:rgba(79,140,255,.14);
+  --accent-line:rgba(79,140,255,.42);
+  --danger:#ff6b6b;
+  --danger-weak:rgba(255,107,107,.12);
+  --ok:#34d399;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.4);
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);
+}
+
+/* ===================== Base ===================== */
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:13.5px/1.5 var(--font);background:var(--bg);color:var(--ink);
+  display:flex;flex-direction:column;-webkit-font-smoothing:antialiased;letter-spacing:.1px}
+.spacer{flex:1}
+
+/* ===================== App bar ===================== */
+header{display:flex;align-items:center;gap:14px;padding:0 16px;height:54px;
+  background:var(--panel);border-bottom:1px solid var(--line);box-shadow:var(--shadow-sm);z-index:5}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-mark{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;
+  background:linear-gradient(135deg,var(--accent),var(--accent-ink));color:#fff;font-weight:800;font-size:15px;
+  box-shadow:0 2px 6px rgba(37,99,235,.35)}
+.brand-text{display:flex;flex-direction:column;line-height:1.15}
+.brand-text strong{font-size:14px;font-weight:700;letter-spacing:.3px}
+.brand-text span{font-size:11px;color:var(--muted)}
+.field{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2)}
+.field label{color:var(--muted);font-size:11px}
+header input[type=text],header select{font:inherit;padding:6px 9px;border:1px solid var(--line);
+  border-radius:var(--r-sm);background:var(--panel-2);color:var(--ink);font-size:12px;transition:.15s}
+header input[type=text]:focus,header select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+.switch{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2);cursor:pointer;
+  padding:6px 10px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2);user-select:none}
+.switch input{accent-color:var(--accent)}
+
+/* ===================== Buttons ===================== */
+.btn{font:inherit;font-size:12.5px;font-weight:500;border:1px solid var(--line);background:var(--panel);color:var(--ink);
+  padding:7px 14px;border-radius:var(--r-sm);cursor:pointer;transition:.15s;white-space:nowrap}
+.btn:hover{border-color:var(--accent-line);color:var(--accent-ink);background:var(--accent-weak)}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 1px 3px rgba(37,99,235,.30)}
+.btn.primary:hover{background:var(--accent-ink);border-color:var(--accent-ink);color:#fff}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--ink-2)}
+.btn.ghost:hover{background:var(--panel-2);color:var(--ink)}
+.btn.sm{padding:5px 10px;font-size:12px}
+.btn.danger{color:var(--danger)}
+.btn.danger:hover{border-color:var(--danger);color:var(--danger);background:var(--danger-weak)}
+
+/* ===================== Layout ===================== */
+main{flex:1;display:flex;min-height:0}
+aside{width:330px;min-width:300px;background:var(--panel);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;overflow:hidden}
+.aside-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line-2)}
+.aside-head .title{font-weight:700;font-size:13.5px}
+.type-pick{font:inherit;font-size:12px;padding:5px 8px;border:1px solid var(--line);border-radius:var(--r-sm);
+  background:var(--panel-2);color:var(--ink)}
+.type-pick:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+
+/* ===================== Part list ===================== */
+.part-list{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px;
+  scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.part-list::-webkit-scrollbar,.form-scroll::-webkit-scrollbar{width:9px}
+.part-list::-webkit-scrollbar-thumb,.form-scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:5px;border:2px solid var(--panel)}
+.part-item{position:relative;display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line);
+  border-radius:var(--radius);background:var(--panel);cursor:pointer;transition:.12s}
+.part-item:hover{border-color:var(--accent-line);background:var(--panel-2)}
+.part-item.active{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent);background:var(--accent-weak)}
+.pbadge{flex:none;width:30px;height:30px;border-radius:8px;display:grid;place-items:center;
+  background:var(--inset);color:var(--accent-ink);font-weight:700;font-size:13px;border:1px solid var(--line-2)}
+.part-item.active .pbadge{background:var(--accent);color:#fff;border-color:var(--accent)}
+.pmeta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.pname{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ptype{font-size:11px;color:var(--muted)}
+.mini{display:flex;gap:2px;opacity:0;transition:.12s}
+.part-item:hover .mini,.part-item.active .mini{opacity:1}
+.icon-btn{border:none;background:transparent;cursor:pointer;color:var(--muted);font-size:13px;
+  width:24px;height:24px;border-radius:6px;display:grid;place-items:center;transition:.12s}
+.icon-btn:hover{background:var(--panel-2);color:var(--ink)}
+.icon-btn.del:hover{background:var(--danger-weak);color:var(--danger)}
+
+/* ===================== Form ===================== */
+.form-scroll{flex:none;max-height:46%;overflow:auto;border-top:1px solid var(--line);background:var(--panel-2);
+  scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.form{padding:14px}
+.form h3{margin:0 0 12px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:8px;
+  color:var(--ink);padding-bottom:10px;border-bottom:1px solid var(--line-2)}
+.form h3 input[type=text]{margin-left:auto;width:120px;font-size:12px;padding:4px 8px;
+  border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel);color:var(--ink)}
+.form .row{display:grid;grid-template-columns:92px 1fr;align-items:center;gap:10px;margin-bottom:9px}
+.form label{font-size:12px;color:var(--ink-2)}
+.form input[type=number],.form input[type=text],.form select{width:100%;font:inherit;font-size:12.5px;
+  padding:6px 9px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel);color:var(--ink);transition:.15s}
+.form input:focus,.form select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+.form .checks{display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 14px;padding:10px;background:var(--panel);
+  border:1px solid var(--line-2);border-radius:var(--radius)}
+.form .check{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink);cursor:pointer}
+.form .check input{accent-color:var(--accent)}
+.form .holes-title{font-size:12px;color:var(--ink-2);margin:6px 0 8px;display:flex;align-items:center;gap:6px}
+.hole-row{display:grid;grid-template-columns:1fr 1fr 1fr 28px;gap:6px;margin-bottom:6px}
+.hole-row input{padding:5px 6px;font-size:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel);color:var(--ink)}
+.empty{padding:28px 16px;color:var(--muted);text-align:center;font-size:13px;line-height:1.6}
+
+/* ===================== Preview ===================== */
+section.preview{flex:1;display:flex;flex-direction:column;min-width:0}
+.preview-bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+.seg{display:inline-flex;background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:3px}
+.tab{padding:5px 16px;border-radius:5px;cursor:pointer;font-size:12.5px;color:var(--ink-2);font-weight:500;transition:.12s}
+.tab:hover{color:var(--ink)}
+.tab.active{background:var(--accent);color:#fff;box-shadow:var(--shadow-sm)}
+.hint{font-size:11.5px;color:var(--muted)}
+.explode{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2)}
+.explode label{color:var(--muted);font-size:11px}
+.explode input[type=range]{width:120px;accent-color:var(--accent)}
+
+/* ===================== Canvas ===================== */
+.canvas-wrap{flex:1;position:relative;background:
+  linear-gradient(0deg,rgba(0,0,0,.035) 1px,transparent 1px) 0 0/26px 26px,
+  linear-gradient(90deg,rgba(0,0,0,.035) 1px,transparent 1px) 0 0/26px 26px,#fbfcfe;overflow:hidden}
+.theme-dark .canvas-wrap{background:
+  linear-gradient(0deg,rgba(255,255,255,.045) 1px,transparent 1px) 0 0/26px 26px,
+  linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px) 0 0/26px 26px,#0f1217}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+.legend{position:absolute;left:14px;bottom:14px;background:rgba(255,255,255,.92);border:1px solid var(--line);
+  border-radius:var(--r-sm);padding:7px 12px;font-size:11px;color:var(--ink-2);display:flex;gap:14px;flex-wrap:wrap;
+  backdrop-filter:blur(6px);box-shadow:var(--shadow-sm)}
+.theme-dark .legend{background:rgba(28,32,38,.92);border-color:var(--line);color:var(--ink-2)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+
+/* ===================== Export bar ===================== */
+.export-bar{display:flex;align-items:center;gap:8px;padding:11px 14px;border-top:1px solid var(--line);
+  background:var(--panel);flex-wrap:wrap}
+.export-label{font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.5px;margin-right:2px}
+.export-bar .spacer{flex:1}
+
+/* ===================== Modal ===================== */
+.modal-mask{position:fixed;inset:0;background:rgba(15,18,24,.45);display:none;align-items:center;justify-content:center;z-index:20;backdrop-filter:blur(2px)}
+.modal-mask.show{display:flex}
+.modal{background:var(--panel);border-radius:var(--r-lg);width:min(660px,92vw);max-height:86vh;display:flex;flex-direction:column;
+  box-shadow:0 24px 70px rgba(0,0,0,.30);border:1px solid var(--line)}
+.modal header{display:flex;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line-2);box-shadow:none}
+.modal header h1{font-size:14.5px;margin:0;font-weight:700}
+.modal textarea{flex:1;width:100%;border:none;resize:none;padding:14px 16px;font:12.5px/1.6 var(--mono);
+  outline:none;min-height:320px;background:var(--panel-2);color:var(--ink)}
+.theme-dark .modal textarea{background:var(--inset)}
+.modal .foot{padding:12px 16px;border-top:1px solid var(--line-2);display:flex;gap:8px;justify-content:flex-end}
+.bom{padding:6px 16px 14px;overflow:auto;max-height:62vh}
+.bom-tbl{width:100%;border-collapse:collapse;font-size:12px}
+.bom-tbl th,.bom-tbl td{padding:7px 8px;text-align:left;border-bottom:1px solid var(--line-2);white-space:nowrap}
+.bom-tbl th{color:var(--muted);font-weight:600;font-size:11px}
+.bom-tbl td.mono{font-variant-numeric:tabular-nums;font-family:var(--mono);font-size:11.5px}
+.bom-tbl tr.tot td{font-weight:700;color:var(--ink);border-top:2px solid var(--line)}
+.bom-tbl input.qty{width:54px;font:inherit;font-size:12px;padding:4px 6px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel);color:var(--ink)}
+.bom-tbl input.qty:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+
+/* ===================== Toast ===================== */
+.toast{position:fixed;left:50%;top:18px;transform:translateX(-50%) translateY(-8px);background:var(--ink);color:var(--panel);
+  padding:9px 18px;border-radius:10px;font-size:13px;opacity:0;transition:.25s;z-index:30;pointer-events:none;box-shadow:var(--shadow)}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.file-input{display:none}
+</style>
+
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="brand-mark">C</span>
+    <div class="brand-text"><strong>CAD 工作台</strong><span>参数化出图 · 离线单文件</span></div>
+  </div>
+  <div class="spacer"></div>
+  <div class="field"><label>图纸名</label><input type="text" id="docName" value="未命名图纸"></div>
+  <div class="field"><label>单位</label>
+    <select id="units">
+      <option value="mm" selected>mm</option>
+      <option value="cm">cm</option>
+      <option value="m">m</option>
+      <option value="inch">inch</option>
+    </select>
+  </div>
+  <label class="switch"><input type="checkbox" id="titleBlock"><span>标题栏</span></label>
+  <button class="btn sm" id="themeBtn" title="切换浅色/暗色">🌙 暗色</button>
+</header>
+
+<main>
+  <aside>
+    <div class="aside-head">
+      <span class="title">零件</span>
+      <button class="btn sm" id="libBtn" title="GB 标准件库">⚙ 标准件库</button>
+      <span class="spacer"></span>
+      <select class="type-pick" id="addType">
+        <option value="flange">法兰</option>
+        <option value="gear">齿轮</option>
+        <option value="plate">带孔板</option>
+        <option value="bracket">支架</option>
+        <option value="shaft">轴（带键槽）</option>
+        <option value="tube">管 / 套筒</option>
+        <option value="cone">圆锥</option>
+        <option value="nut">螺母</option>
+        <option value="bolt">螺栓</option>
+        <option value="bearing">轴承</option>
+        <option value="pin">圆锥销</option>
+      </select>
+      <button class="btn sm primary" id="addBtn">+ 添加</button>
+    </div>
+    <div class="part-list" id="partList"></div>
+    <div class="form-scroll">
+      <div class="form" id="partForm"></div>
+    </div>
+  </aside>
+
+  <section class="preview">
+    <div class="preview-bar">
+      <div class="seg">
+        <div class="tab active" data-tab="2d">2D 预览</div>
+        <div class="tab" data-tab="3d">3D 预览</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="explode">
+        <label>装配爆炸</label>
+        <input type="range" id="explode" min="0" max="100" value="0">
+        <button class="btn sm" id="explodePlay" title="播放爆炸动画">▶ 播放</button>
+      </div>
+      <span class="hint" id="statHint"></span>
+    </div>
+    <div class="canvas-wrap" id="canvasWrap">
+      <canvas id="cv"></canvas>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="export-bar">
+      <span class="export-label">导出</span>
+      <button class="btn primary" id="dxfBtn">⬇ DXF</button>
+      <button class="btn" id="stlBtn">⬇ STL</button>
+      <button class="btn" id="stepBtn">⬇ STEP</button>
+      <select id="stepMode" title="STEP 类型" style="padding:3px 6px;font-size:12px;border-radius:6px;border:1px solid var(--bd,#d0d5dd);background:var(--bg2,#fff)">
+        <option value="faceted">面片 BREP</option>
+        <option value="advanced">曲面 BREP</option>
+      </select>
+      <button class="btn" id="svgBtn">⬇ SVG</button>
+      <button class="btn" id="jsonBtn">⬇ JSON</button>
+      <button class="btn" id="bomBtn">📋 BOM</button>
+      <button class="btn" id="copyBtn">复制 JSON</button>
+      <span class="spacer"></span>
+      <button class="btn" id="importBtn">导入 JSON</button>
+      <button class="btn ghost" id="demoBtn">载入示例</button>
+      <input type="file" id="fileInput" class="file-input" accept=".json,application/json">
+    </div>
+  </section>
+</main>
+
+<!-- 标准件库 -->
+<div class="modal-mask" id="libMask">
+  <div class="modal">
+    <header><h1>GB 标准件库</h1><div class="spacer" style="flex:1"></div>
+      <button class="btn sm" id="libClose">关闭</button></header>
+    <div class="lib" id="libBody"></div>
+  </div>
+</div>
+
+<!-- 物料清单 BOM -->
+<div class="modal-mask" id="bomMask">
+  <div class="modal">
+    <header><h1>物料清单 (BOM) · 质量估算</h1><div class="spacer" style="flex:1"></div>
+      <button class="btn sm" id="bomClose">关闭</button></header>
+    <div class="bom" id="bomBody"></div>
+    <div class="foot">
+      <label class="field" style="margin-right:auto">材料
+        <select id="bomMat">
+          <option value="7.85">钢 7.85</option>
+          <option value="7.93">不锈钢 7.93</option>
+          <option value="2.70">铝合金 2.70</option>
+          <option value="8.50">黄铜 8.50</option>
+          <option value="8.96">紫铜 8.96</option>
+          <option value="4.51">钛合金 4.51</option>
+          <option value="1.15">尼龙 1.15</option>
+          <option value="2.20">聚四氟乙烯 2.20</option>
+        </select></label>
+      <button class="btn" id="bomCsv">导出 CSV</button>
+      <button class="btn" id="bomCopy">复制 CSV</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="modalMask">
+  <div class="modal">
+    <header><h1>编辑 / 导入 spec JSON</h1><div class="spacer" style="flex:1"></div>
+      <button class="btn sm" id="modalClose">关闭</button></header>
+    <textarea id="jsonArea" spellcheck="false"></textarea>
+    <div class="foot">
+      <button class="btn" id="modalFile">从文件选择…</button>
+      <span style="flex:1"></span>
+      <button class="btn primary" id="modalLoad">应用到工作台</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+/* =========================================================================
+ * CAD 工作台核心：移植自 cad-drawer 技能 (cad_model / gen_stl)
+ * 纯前端、无外部依赖。几何与导出逻辑与 Python 版保持一致。
+ * ========================================================================= */
+const CadCore = (function(){
+  const D2R = Math.PI/180;
+  const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Dim:4,Text:6};
+  const UNITS_MAP = {mm:4,cm:5,m:6,inch:1,in:1};
+
+  // ---------- 2D 几何：spec -> primitives ----------
+  function partToPrimitives(part){
+    const t = part.type;
+    const layer = part.layer || "Part";
+    const holeLayer = part.holeLayer || "Holes";
+    const prims = [];
+    const P = (x,y)=>({kind:"point",p:[x,y],layer:"Part"});
+    if(t==="plate"){
+      const x=+part.x,y=+part.y,w=+part.w,h=+part.h;
+      const pts=[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]];
+      prims.push({kind:"polyline",points:pts,closed:true,layer});
+      (part.holes||[]).forEach(o=>prims.push({kind:"circle",center:[+o.cx,+o.cy],radius:+o.r,layer:holeLayer}));
+      prims.push({kind:"line",p1:[x-6,y+h/2],p2:[x+w+6,y+h/2],layer:"Center"});
+      prims.push({kind:"line",p1:[x+w/2,y-6],p2:[x+w/2,y+h+6],layer:"Center"});
+    } else if(t==="flange"){
+      const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0),bc=+part.boltCircle,br=+part.boltR,n=+part.nBolts;
+      prims.push({kind:"circle",center:[cx,cy],radius:od/2,layer});
+      if(idd>0) prims.push({kind:"circle",center:[cx,cy],radius:idd/2,layer});
+      if(bc>0) prims.push({kind:"circle",center:[cx,cy],radius:bc/2,layer:"Center"});
+      for(let i=0;i<n;i++){const a=2*Math.PI*i/n;
+        prims.push({kind:"circle",center:[cx+(bc/2)*Math.cos(a),cy+(bc/2)*Math.sin(a)],radius:br,layer:holeLayer});}
+    } else if(t==="gear"){
+      const cx=+part.cx,cy=+part.cy,m=+part.module,z=+part.teeth,hr=+(part.holeR||0);
+      const pitch=m*z/2,outer=pitch+m,root=pitch-1.25*m;const pts=[];
+      for(let i=0;i<z;i++){const a0=2*Math.PI*i/z,step=2*Math.PI/z;
+        pts.push([cx+root*Math.cos(a0),cy+root*Math.sin(a0)]);
+        pts.push([cx+outer*Math.cos(a0+step*0.25),cy+outer*Math.sin(a0+step*0.25)]);
+        pts.push([cx+outer*Math.cos(a0+step*0.5),cy+outer*Math.sin(a0+step*0.5)]);
+        pts.push([cx+root*Math.cos(a0+step*0.75),cy+root*Math.sin(a0+step*0.75)]);}
+      prims.push({kind:"polyline",points:pts,closed:true,layer});
+      if(hr>0) prims.push({kind:"circle",center:[cx,cy],radius:hr,layer:holeLayer});
+      prims.push({kind:"circle",center:[cx,cy],radius:pitch,layer:"Center"});
+    } else if(t==="bracket"){
+      const x=+part.x,y=+part.y,w=+part.w,h=+part.h,th=+(part.t||Math.min(w,h)*0.2);
+      prims.push({kind:"polyline",points:[[x,y],[x+th,y],[x+th,y+h],[x,y+h],[x,y]],closed:true,layer});
+      prims.push({kind:"polyline",points:[[x,y],[x,y+th],[x+w,y+th],[x+w,y],[x,y]],closed:true,layer});
+      (part.holes||[]).forEach(o=>prims.push({kind:"circle",center:[+o.cx,+o.cy],radius:+o.r,layer:holeLayer}));
+    } else if(t==="tube"){
+      const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0);
+      prims.push({kind:"circle",center:[cx,cy],radius:od/2,layer});
+      if(idd>0) prims.push({kind:"circle",center:[cx,cy],radius:idd/2,layer:holeLayer});
+      prims.push({kind:"line",p1:[cx-od/2-6,cy],p2:[cx+od/2+6,cy],layer:"Center"});
+      prims.push({kind:"line",p1:[cx,cy-od/2-6],p2:[cx,cy+od/2+6],layer:"Center"});
+    } else if(t==="shaft"){
+      const cx=+part.cx,cy=+part.cy,r=+part.r,kw=+part.kw,kd=+part.kd;
+      prims.push({kind:"polyline",points:shaftContour(cx,cy,r,kw,kd),closed:true,layer});
+      prims.push({kind:"line",p1:[cx-r-6,cy],p2:[cx+r+6,cy],layer:"Center"});
+      prims.push({kind:"line",p1:[cx,cy-r-6],p2:[cx,cy+r+6],layer:"Center"});
+    } else if(t==="nut"){
+      const cx=+part.cx,cy=+part.cy,s=+part.s,d=+part.d;
+      const R=s/Math.sqrt(3);
+      prims.push({kind:"polyline",points:hexPoly(cx,cy,R),closed:true,layer});
+      prims.push({kind:"circle",center:[cx,cy],radius:d/2,layer:holeLayer});
+      prims.push({kind:"line",p1:[cx-R-6,cy],p2:[cx+R+6,cy],layer:"Center"});
+    } else if(t==="bolt"){
+      const cx=+part.cx,cy=+part.cy,s=+part.s,k=+part.k,d=+part.d,l=+part.l;
+      const hh=s,hw=s*0.82;
+      prims.push({kind:"polyline",points:[[cx,cy-hw/2],[cx+hh,cy-hw/2],[cx+hh,cy+hw/2],[cx,cy+hw/2],[cx,cy-hw/2]],closed:true,layer});
+      prims.push({kind:"polyline",points:[[cx+hh,cy-d/2],[cx+hh+l,cy-d/2],[cx+hh+l,cy+d/2],[cx+hh,cy+d/2],[cx+hh,cy-d/2]],closed:true,layer});
+      prims.push({kind:"line",p1:[cx-6,cy],p2:[cx+hh+l+6,cy],layer:"Center"});
+    } else if(t==="bearing"){
+      const cx=+part.cx,cy=+part.cy,d=+part.d,D=+part.D;
+      const Ro=D/2,Ri=d/2,rball=(Ro-Ri)/4,Rc=(Ro+Ri)/4;
+      prims.push({kind:"circle",center:[cx,cy],radius:Ro,layer});
+      prims.push({kind:"circle",center:[cx,cy],radius:Ri,layer:holeLayer});
+      const nB=Math.max(6,Math.round(Math.PI*Rc/rball));
+      for(let i=0;i<nB;i++){const a=2*Math.PI*i/nB;
+        prims.push({kind:"circle",center:[cx+Rc*Math.cos(a),cy+Rc*Math.sin(a)],radius:rball,layer:holeLayer});}
+      prims.push({kind:"line",p1:[cx-Ro-6,cy],p2:[cx+Ro+6,cy],layer:"Center"});
+    } else if(t==="pin"){
+      const cx=+part.cx,cy=+part.cy,d=+part.d,l=+part.l,r1=d/2,r2=r1+l/50;
+      prims.push({kind:"polyline",points:[[cx-l/2,cy-r1],[cx+l/2,cy-r2],[cx+l/2,cy+r2],[cx-l/2,cy+r1],[cx-l/2,cy-r1]],closed:true,layer});
+      prims.push({kind:"line",p1:[cx-l/2-6,cy],p2:[cx+l/2+6,cy],layer:"Center"});
+    }
+    return prims;
+  }
+
+  function autoDims(part){
+    const d=[]; const t=part.type;
+    const add=(p1,p2,angle,meas,text)=>d.push({kind:"dim",p1,p2,angle,meas,text,layer:"Dim"});
+    if(t==="flange"){
+      const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0),bc=+part.boltCircle,br=+part.boltR,n=+part.nBolts;
+      add([cx-od/2,cy],[cx+od/2,cy],0,[cx,cy-od/2-20],`${od}`);
+      if(idd>0) add([cx,cy-idd/2],[cx,cy+idd/2],90,[cx-idd/2-20,cy],`${idd}`);
+      if(bc>0) add([cx-bc/2,cy],[cx+bc/2,cy],0,[cx,cy+od/2+20],`%%C${bc}`);
+      if(n>0&&br>0){const a=2*Math.PI*0/n;const bx=cx+(bc/2)*Math.cos(a),by=cy+(bc/2)*Math.sin(a);
+        add([bx-br,by],[bx+br,by],0,[bx,by+br+14],`%%C${br*2}`);}
+    } else if(t==="gear"){
+      const cx=+part.cx,cy=+part.cy,m=+part.module,z=+part.teeth,hr=+(part.holeR||0);
+      const pitch=m*z/2,outer=pitch+m;
+      add([cx-outer,cy],[cx+outer,cy],0,[cx,cy-outer-20],`%%C${Math.round(2*outer)}`);
+      add([cx-pitch,cy],[cx+pitch,cy],0,[cx,cy+pitch+20],`%%C${Math.round(2*pitch)}`);
+      if(hr>0) add([cx-hr,cy],[cx+hr,cy],0,[cx,cy-hr-16],`%%C${Math.round(2*hr)}`);
+    } else if(t==="plate"){
+      const x=+part.x,y=+part.y,w=+part.w,h=+part.h;
+      add([x,y],[x+w,y],0,[x+w/2,y-20],`${w}`);
+      add([x,y],[x,y+h],90,[x-20,y+h/2],`${h}`);
+    } else if(t==="bracket"){
+      const x=+part.x,y=+part.y,w=+part.w,h=+part.h,th=+(part.t||Math.min(w,h)*0.2);
+      add([x,y],[x+w,y],0,[x+w/2,y-20],`${w}`);
+      add([x,y],[x,y+h],90,[x-20,y+h/2],`${h}`);
+      add([x,y+h],[x+th,y+h],0,[x+th/2,y+h+20],`${th}`);
+    } else if(t==="tube"){
+      const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0);
+      add([cx-od/2,cy],[cx+od/2,cy],0,[cx,cy-od/2-20],`${od}`);
+      if(idd>0) add([cx,cy-idd/2],[cx,cy+idd/2],90,[cx-idd/2-20,cy],`%%C${idd}`);
+    } else if(t==="shaft"){
+      const cx=+part.cx,cy=+part.cy,r=+part.r,kw=+part.kw,kd=+part.kd;
+      add([cx-r,cy],[cx+r,cy],0,[cx,cy-r-20],`%%C${Math.round(2*r)}`);
+      add([cx-kw/2,cy+r-kd],[cx+kw/2,cy+r-kd],0,[cx,cy+r-kd+16],`${kw}`);
+    } else if(t==="nut"){
+      const cx=+part.cx,cy=+part.cy,s=+part.s,d=+part.d;
+      add([cx-s/2,cy],[cx+s/2,cy],0,[cx,cy-s/2-18],`${s}`);
+      add([cx,cy-d/2],[cx,cy+d/2],90,[cx-d/2-18,cy],`%%C${d}`);
+    } else if(t==="bolt"){
+      const cx=+part.cx,cy=+part.cy,s=+part.s,k=+part.k,d=+part.d,l=+part.l;
+      add([cx,cy-d/2],[cx+2*s+l,cy-d/2],0,[cx+s+l/2,cy-d/2-16],`${l}`);
+      add([cx+s,cy-d/2],[cx+s,cy+d/2],90,[cx+s-18,cy],`%%C${d}`);
+    } else if(t==="bearing"){
+      const cx=+part.cx,cy=+part.cy,d=+part.d,D=+part.D;
+      add([cx-D/2,cy],[cx+D/2,cy],0,[cx,cy-D/2-18],`%%C${D}`);
+      add([cx-d/2,cy],[cx+d/2,cy],0,[cx,cy+d/2+18],`%%C${d}`);
+    } else if(t==="pin"){
+      const cx=+part.cx,cy=+part.cy,d=+part.d,l=+part.l,r1=d/2,r2=r1+l/50;
+      add([cx-l/2,cy-r1],[cx+l/2,cy-r2],0,[cx,cy-r2-16],`${l}`);
+      add([cx+l/2,cy-r2],[cx+l/2,cy+r2],90,[cx+l/2+20,cy],`%%C${(r2*2).toFixed(1)}`);
+    }
+    return d;
+  }
+
+  function xform(prims,cx,cy,rot,dx,dy){
+    if(!rot&&!dx&&!dy)return prims;
+    const a=rot?rot*D2R:0;
+    const R=p=>{let x=p[0]-cx,y=p[1]-cy;
+      const rx=(a?x*Math.cos(a)-y*Math.sin(a):x);
+      const ry=(a?x*Math.sin(a)+y*Math.cos(a):y);return [cx+dx+rx,cy+dy+ry];};
+    return prims.map(pr=>{
+      if(pr.kind==="polyline")return {...pr,points:pr.points.map(R)};
+      if(pr.kind==="circle")return {...pr,center:R(pr.center)};
+      if(pr.kind==="line")return {...pr,p1:R(pr.p1),p2:R(pr.p2)};
+      if(pr.kind==="point")return {...pr,p:R(pr.p)};
+      if(pr.kind==="text")return {...pr,p:R(pr.p)};
+      if(pr.kind==="dim")return {...pr,p1:R(pr.p1),p2:R(pr.p2),meas:R(pr.meas)};
+      return pr;
+    });
+  }
+  function xform3d(s,cx,cy,rot,dx,dy){
+    const a=rot?rot*D2R:0;
+    const R=pt=>{let x=pt[0]-cx,y=pt[1]-cy;
+      const rx=(a?x*Math.cos(a)-y*Math.sin(a):x);
+      const ry=(a?x*Math.sin(a)+y*Math.cos(a):y);return [cx+dx+rx,cy+dy+ry,pt[2]];};
+    if(s.cone){s.apex=R(s.apex);}
+    s.outer=s.outer.map(R);
+    s.holes=s.holes.map(h=>h.map(R));
+    return s;
+  }
+  function buildPrimitives(state){
+    const ex=state.explode||0;
+    const parts=state.parts;
+    let cx=0,cy=0,n=0;
+    parts.forEach(p=>{if(p.out2d!==false||p.out3d===true){cx+=+p.cx||0;cy+=+p.cy||0;n++;}});
+    const cenx=n?cx/n:0,ceny=n?cy/n:0;
+    const prims=[];
+    parts.forEach(p=>{
+      const dx=(+p.cx-cenx)*ex, dy=(+p.cy-ceny)*ex, rot=+p.rot||0;
+      if(p.out2d!==false){ prims.push(...xform(partToPrimitives(p),+p.cx,+p.cy,rot,dx,dy)); }
+      if(p.autoDim){ prims.push(...xform(autoDims(p),+p.cx,+p.cy,rot,dx,dy)); }
+    });
+    return prims;
+  }
+
+  // ---------- 3D 几何：parts(开启3D) -> solids contours ----------
+  const CIRC_SEG=64, HOLE_SEG=32;
+  // 轴（带键槽）2D 轮廓：圆 + 顶部矩形键槽
+  function shaftContour(cx,cy,r,kw,kd,seg){
+    r=+r;kw=+kw;kd=+kd;seg=seg||48;
+    const topY=Math.sqrt(Math.max(0,r*r-(kw/2)*(kw/2)));
+    const kbot=r-kd, aL=Math.atan2(topY,-kw/2), aR=Math.atan2(topY,kw/2);
+    const span=2*Math.PI-aL+aR;
+    const pts=[[cx+kw/2,cy+topY],[cx+kw/2,cy+kbot],[cx-kw/2,cy+kbot],[cx-kw/2,cy+topY]];
+    for(let i=1;i<seg;i++){const a=aL+span*(i/seg);pts.push([cx+r*Math.cos(a),cy+r*Math.sin(a)]);}
+    return pts;
+  }
+  // 圆锥三角面（底面圆 + 顶点）
+  function coneFacets(cx,cy,R,H,seg){
+    seg=seg||CIRC_SEG;const tris=[];const base=[];
+    for(let i=0;i<seg;i++){const a=2*Math.PI*i/seg;base.push([cx+R*Math.cos(a),cy+R*Math.sin(a),0]);}
+    const apex=[cx,cy,H];
+    for(let i=0;i<seg;i++){const j=(i+1)%seg;
+      tris.push([base[i],base[j],apex]);
+      tris.push([[cx,cy,0],base[j],base[i]]);}
+    return tris;
+  }
+  // 圆台三角面（底圆 r1 + 顶圆 r2 + 侧壁），闭合流形
+  function frustumFacets(cx,cy,r1,r2,H,seg){
+    seg=seg||CIRC_SEG;const tris=[];const bot=[],top=[];
+    for(let i=0;i<seg;i++){const a=2*Math.PI*i/seg;
+      bot.push([cx+r1*Math.cos(a),cy+r1*Math.sin(a),0]);
+      top.push([cx+r2*Math.cos(a),cy+r2*Math.sin(a),H]);}
+    for(let i=0;i<seg;i++){const j=(i+1)%seg;
+      tris.push([bot[i],bot[j],top[i]]);
+      tris.push([bot[j],top[j],top[i]]);
+      tris.push([[cx,cy,0],bot[j],bot[i]]);
+      tris.push([[cx,cy,H],top[i],top[j]]);}
+    return tris;
+  }
+  function circle(cx,cy,r,seg=64){const a=[];for(let i=0;i<seg;i++)a.push([cx+r*Math.cos(2*Math.PI*i/seg),cy+r*Math.sin(2*Math.PI*i/seg)]);return a;}
+  function hexPoly(cx,cy,R,off){off=off||0;const p=[];for(let i=0;i<6;i++){const a=off+i*Math.PI/3;p.push([cx+R*Math.cos(a),cy+R*Math.sin(a)]);}return p;}
+  function gearPts(cx,cy,m,z){const pitch=m*z/2,outer=pitch+m,root=pitch-1.25*m;const pts=[];
+    for(let i=0;i<z;i++){const a0=2*Math.PI*i/z,step=2*Math.PI/z;
+      pts.push([cx+root*Math.cos(a0),cy+root*Math.sin(a0)]);
+      pts.push([cx+outer*Math.cos(a0+step*0.25),cy+outer*Math.sin(a0+step*0.25)]);
+      pts.push([cx+outer*Math.cos(a0+step*0.5),cy+outer*Math.sin(a0+step*0.5)]);
+      pts.push([cx+root*Math.cos(a0+step*0.75),cy+root*Math.sin(a0+step*0.75)]);}
+    return pts;}
+
+  function buildSolidContours(state){
+    const out=[];
+    state.parts.forEach(p=>{
+      if(p.out3d!==true) return;
+      const th=+(p.thick||12);
+      const t=p.type;
+      if(t==="flange"){
+        const cx=+p.cx,cy=+p.cy,od=+p.od,idd=+(p.id||0),bc=+p.boltCircle,br=+p.boltR,n=+p.nBolts;
+        const outer=circle(cx,cy,od/2);
+        const holes=[]; if(idd>0)holes.push(circle(cx,cy,idd/2,HOLE_SEG));
+        for(let i=0;i<n;i++){const a=2*Math.PI*i/n;holes.push(circle(cx+(bc/2)*Math.cos(a),cy+(bc/2)*Math.sin(a),br,HOLE_SEG));}
+        out.push({outer,holes,thick:th});
+      } else if(t==="gear"){
+        const cx=+p.cx,cy=+p.cy,m=+p.module,z=+p.teeth,hr=+(p.holeR||0);
+        const outer=gearPts(cx,cy,m,z);const holes=[];if(hr>0)holes.push(circle(cx,cy,hr,HOLE_SEG));
+        out.push({outer,holes,thick:th});
+      } else if(t==="plate"){
+        const x=+p.x,y=+p.y,w=+p.w,h=+p.h;
+        const outer=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+        const holes=(p.holes||[]).map(o=>circle(+o.cx,+o.cy,+o.r,HOLE_SEG));
+        out.push({outer,holes,thick:th});
+      } else if(t==="bracket"){
+        const x=+p.x,y=+p.y,w=+p.w,h=+p.h,thk=+(p.t||Math.min(w,h)*0.2);
+        const outer=[[x,y],[x+thk,y],[x+thk,y+h],[x,y+h],[x,y+thk],[x+w,y+thk],[x+w,y],[x,y]];
+        const holes=(p.holes||[]).map(o=>circle(+o.cx,+o.cy,+o.r,HOLE_SEG));
+        out.push({outer,holes,thick:th});
+      } else if(t==="tube"){
+        const cx=+p.cx,cy=+p.cy,od=+p.od,idd=+(p.id||0);
+        const outer=circle(cx,cy,od/2);
+        const holes=idd>0?[circle(cx,cy,idd/2,HOLE_SEG)]:[];
+        out.push({outer,holes,thick:th});
+      } else if(t==="shaft"){
+        const cx=+p.cx,cy=+p.cy,r=+p.r,kw=+p.kw,kd=+p.kd;
+        out.push({outer:shaftContour(cx,cy,r,kw,kd),holes:[],thick:th});
+      } else if(t==="cone"){
+        const cx=+p.cx,cy=+p.cy,R=+p.r;
+        out.push({outer:circle(cx,cy,R),holes:[],thick:th,cone:true,cx,cy,R,apex:[cx,cy,th]});
+      } else if(t==="nut"){
+        const cx=+p.cx,cy=+p.cy,s=+p.s,d=+p.d,m=+(p.m||5);
+        const R=s/Math.sqrt(3);
+        out.push({outer:hexPoly(cx,cy,R),holes:[circle(cx,cy,d/2)],thick:m});
+      } else if(t==="bearing"){
+        const cx=+p.cx,cy=+p.cy,d=+p.d,D=+p.D;
+        const Ro=D/2,Ri=d/2,wall=(Ro-Ri)*0.32;
+        out.push({outer:circle(cx,cy,Ro),holes:[circle(cx,cy,Ro-wall)],thick:th});
+        out.push({outer:circle(cx,cy,Ri+wall),holes:[circle(cx,cy,Ri)],thick:th});
+      } else if(t==="pin"){
+        const cx=+p.cx,cy=+p.cy,d=+p.d,l=+p.l,r1=d/2,r2=r1+l/50;
+        out.push({outer:circle(cx,cy,r1),holes:[],thick:l,frustum:true,cx,cy,r1,r2});
+      }
+    });
+    const ex=state.explode||0;
+    let cx=0,cy=0,n=0;
+    state.parts.forEach(p=>{if(p.out3d===true){cx+=+p.cx||0;cy+=+p.cy||0;n++;}});
+    const cenx=n?cx/n:0,ceny=n?cy/n:0;
+    let oi=0;
+    state.parts.forEach(p=>{
+      if(p.out3d!==true)return;
+      const sol=out[oi++];
+      const dx=(+p.cx-cenx)*ex, dy=(+p.cy-ceny)*ex, rot=+p.rot||0;
+      xform3d(sol,+p.cx,+p.cy,rot,dx,dy);
+    });
+    return out;
+  }
+
+  // 耳切法 + 桥接 + 拉伸 -> STL
+  function cross(a,b,c){return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);}
+  function area(poly){let s=0;for(let i=0;i<poly.length;i++){const j=(i+1)%poly.length;s+=poly[i][0]*poly[j][1]-poly[j][0]*poly[i][1];}return 0.5*s;}
+  function inTri(p,a,b,c){const d1=cross(a,b,p),d2=cross(b,c,p),d3=cross(c,a,p);
+    const neg=(d1<0)||(d2<0)||(d3<0),pos=(d1>0)||(d2>0)||(d3>0);return !(neg&&pos);}
+  function earClip(poly){let n=poly.length;if(n<3)return[];if(area(poly)<0)poly=poly.slice().reverse();
+    let idx=[...Array(n).keys()],tris=[],guard=0;
+    while(idx.length>3&&guard<6000){guard++;const m=idx.length;let ear=-1;
+      for(let i=0;i<m;i++){const i0=idx[(i-1+m)%m],i1=idx[i],i2=idx[(i+1)%m];
+        const a=poly[i0],b=poly[i1],c=poly[i2];if(cross(a,b,c)<=0)continue;let ok=true;
+        for(const j of idx){if(j===i0||j===i1||j===i2)continue;if(inTri(poly[j],a,b,c)){ok=false;break;}}
+        if(ok){ear=i;break;}}
+      if(ear<0)break;const i0=idx[(ear-1+m)%m],i1=idx[ear],i2=idx[(ear+1)%m];
+      tris.push([poly[i0],poly[i1],poly[i2]]);idx.splice(ear,1);}
+    if(idx.length===3)tris.push([poly[idx[0]],poly[idx[1]],poly[idx[2]]]);return tris;}
+  function bridge(outer,holes){let poly=outer.slice();
+    for(const hole of holes){let h=area(hole)>0?hole:hole.slice().reverse();let best=null;
+      for(let hi=0;hi<h.length;hi++)for(let oi=0;oi<poly.length;oi++){
+        const d=(h[hi][0]-poly[oi][0])**2+(h[hi][1]-poly[oi][1])**2;
+        if(best===null||d<best[0])best=[d,oi,hi];}
+      const[,oi,hi]=best;const seg=h.slice(hi).concat(h.slice(0,hi));
+      poly=poly.slice(0,oi+1).concat(seg,poly.slice(oi+1));}
+    return poly;}
+  // 按角度把星形多边形重采样为 N 个点（用于单孔环面稳健三角化）
+  function resampleAngle(poly,N){
+    let cx=0,cy=0;for(const p of poly){cx+=p[0];cy+=p[1];}cx/=poly.length;cy/=poly.length;
+    const pts=poly.map(p=>({x:p[0],y:p[1],a:Math.atan2(p[1]-cy,p[0]-cx)}));
+    pts.sort((u,v)=>u.a-v.a);
+    const ext=pts.concat(pts.map(p=>({x:p.x,y:p.y,a:p.a+2*Math.PI})));
+    const res=[];
+    for(let k=0;k<N;k++){const a=-Math.PI+2*Math.PI*k/N;
+      let i=0;while(i<ext.length-1&&ext[i+1].a<a)i++;
+      const A=ext[i],B=ext[i+1],t=(a-A.a)/(B.a-A.a);
+      res.push([A.x+(B.x-A.x)*t,A.y+(B.y-A.y)*t]);}
+    return res;
+  }
+  function extrude(outer,holes,thick){const tris=[];
+    // 单孔（环/管）：角度重采样 + 四边形条带，保证流形闭合
+    if(holes.length===1){
+      const N=Math.max(outer.length,holes[0].length,64);
+      const oR=resampleAngle(outer,N),hR=resampleAngle(holes[0],N);
+      for(let i=0;i<N;i++){const j=(i+1)%N;
+        tris.push([[oR[i][0],oR[i][1],0],[oR[j][0],oR[j][1],0],[hR[i][0],hR[i][1],0]]);
+        tris.push([[oR[j][0],oR[j][1],0],[hR[j][0],hR[j][1],0],[hR[i][0],hR[i][1],0]]);
+        tris.push([[oR[i][0],oR[i][1],thick],[hR[i][0],hR[i][1],thick],[oR[j][0],oR[j][1],thick]]);
+        tris.push([[oR[j][0],oR[j][1],thick],[hR[i][0],hR[i][1],thick],[hR[j][0],hR[j][1],thick]]);}
+      const rings=[oR,hR];
+      for(const ring of rings){const m=ring.length;for(let i=0;i<m;i++){const p=ring[i],q=ring[(i+1)%m];
+        const a=[p[0],p[1],0],b=[q[0],q[1],0],c=[q[0],q[1],thick],dd=[p[0],p[1],thick];
+        tris.push([a,b,c]);tris.push([a,c,dd]);}}
+      return tris;
+    }
+    const merged=bridge(outer,holes);
+    const cap=earClip(merged);
+    for(const [a,b,c] of cap){tris.push([[a[0],a[1],0],[b[0],b[1],0],[c[0],c[1],0]]);
+      tris.push([[a[0],a[1],thick],[c[0],c[1],thick],[b[0],b[1],thick]]);}
+    // 侧壁沿 bridging 后的整体边界生成，与端面共享所有边（含接缝），保证流形闭合
+    let lp=merged.slice();if(area(lp)<0)lp=lp.slice().reverse();
+    const m=lp.length;for(let i=0;i<m;i++){const p=lp[i],q=lp[(i+1)%m];
+      const a=[p[0],p[1],0],b=[q[0],q[1],0],c=[q[0],q[1],thick],dd=[p[0],p[1],thick];
+      tris.push([a,b,c]);tris.push([a,c,dd]);}
+    return tris;}
+  function toSTL(state,name="CAD"){const solids=buildSolidContours(state);const tris=[];
+    for(const s of solids)tris.push(...solidFacets(s));
+    const L=["solid "+name];
+    for(const [a,b,c] of tris){L.push("  facet normal 0 0 0");L.push("    outer loop");
+      for(const v of [a,b,c])L.push(`      vertex ${v[0].toFixed(4)} ${v[1].toFixed(4)} ${v[2].toFixed(4)}`);
+      L.push("    endloop");L.push("  endfacet");}
+    L.push("endsolid "+name);return [L.join("\n")+"\n",tris.length];}
+
+  // ---------- STEP (ISO 10303-21) faceted_brep 文本生成 ----------
+  function toSTEP(state,name="CAD"){
+    const solids=buildSolidContours(state);const tris=[];
+    for(const s of solids)tris.push(...solidFacets(s));
+    if(tris.length===0) return ["",0];
+    let id=1;const E=[];
+    const cpOf=new Map(),vpOf=new Map();
+    const fmt=v=>{const n=+v;return (Math.round(n*1e4)/1e4).toString();};
+    const key3=v=>fmt(v[0])+","+fmt(v[1])+","+fmt(v[2]);
+    function cpId(v){const k=key3(v);if(cpOf.has(k))return cpOf.get(k);
+      const c=id++;E.push(`#${c} = CARTESIAN_POINT( ' ', ( ${fmt(v[0])}, ${fmt(v[1])}, ${fmt(v[2])} ) ) ;`);cpOf.set(k,c);return c;}
+    function vpId(v){const k=key3(v);if(vpOf.has(k))return vpOf.get(k);
+      const c=cpId(v),v2=id++;E.push(`#${v2} = VERTEX_POINT( ' ', #${c} ) ;`);vpOf.set(k,v2);return v2;}
+    const faceIds=[];
+    tris.forEach(([a,b,c])=>{
+      const pl=id++;E.push(`#${pl} = POLY_LOOP( ' ', ( #${vpId(a)}, #${vpId(b)}, #${vpId(c)} ) ) ;`);
+      const fb=id++;E.push(`#${fb} = FACE_BOUND( ' ', #${pl}, .T. ) ;`);
+      const f=id++;E.push(`#${f} = FACE( ' ', ( #${fb} ) ) ;`);faceIds.push(f);
+    });
+    const shell=id++;E.push(`#${shell} = CLOSED_SHELL( ' ', ( ${faceIds.map(x=>'#'+x).join(', ')} ) ) ;`);
+    const brep=id++;E.push(`#${brep} = FACETED_BREP( ' ', #${shell} ) ;`);
+    const now=new Date().toISOString().replace(/[-:]/g,'').split('.')[0];
+    let s="ISO-10303-21;\nHEADER;\n";
+    s+=`FILE_DESCRIPTION( ( '' ), 'CAD Workbench' );\n`;
+    s+=`FILE_NAME( '${(name||'part')}.step', '${now}', ( 'CAD Workbench' ), ( '' ), 'v1', 'CadCore', '' );\n`;
+    s+=`FILE_SCHEMA( ( 'CONFIG_CONTROL_DESIGN' ) );\nENDSEC;\nDATA;\n`;
+    s+=E.join("\n")+"\nENDSEC;\nEND-ISO-10303-21;\n";
+    return [s,tris.length];
+  }
+
+  // 取实体三角面（拉伸 或 圆锥）
+  function solidFacets(s){
+    if(s.cone) return coneFacets(s.cx,s.cy,s.R,s.thick,CIRC_SEG);
+    if(s.frustum) return frustumFacets(s.cx,s.cy,s.r1,s.r2,s.thick,CIRC_SEG);
+    return extrude(s.outer,s.holes,s.thick);
+  }
+
+  // ---------- DXF R2010 文本生成 ----------
+  function primToDXF(p){
+    const L=[];const lay=p.layer||"Part";
+    if(p.kind==="line"){L.push("0\nLINE\n8\n"+lay,`10\n${p.p1[0]}\n20\n${p.p1[1]}`,`11\n${p.p2[0]}\n21\n${p.p2[1]}`);}
+    else if(p.kind==="circle"){L.push("0\nCIRCLE\n8\n"+lay,`10\n${p.center[0]}\n20\n${p.center[1]}`,`40\n${p.radius}`);}
+    else if(p.kind==="arc"){L.push("0\nARC\n8\n"+lay,`10\n${p.center[0]}\n20\n${p.center[1]}`,`40\n${p.radius}`,`50\n${p.a1}\n51\n${p.a2}`);}
+    else if(p.kind==="point"){L.push("0\nPOINT\n8\n"+lay,`10\n${p.p[0]}\n20\n${p.p[1]}`);}
+    else if(p.kind==="polyline"){L.push("0\nLWPOLYLINE\n8\n"+lay,"90\n"+p.points.length,"70\n"+(p.closed?1:0));
+      for(const pt of p.points)L.push(`10\n${pt[0]}\n20\n${pt[1]}`);}
+    else if(p.kind==="text"){L.push("0\nTEXT\n8\n"+lay,`10\n${p.p[0]}\n20\n${p.p[1]}`,`40\n${p.height}\n1\n${p.value}`);}
+    else if(p.kind==="dim"){return dimToDXF(p);}
+    return L.join("\n")+"\n";
+  }
+  // 几何标注（延伸线 + 尺寸线 + 箭头 + 文字），置于 Dim 层；CAD 中以视觉标注呈现
+  function dimToDXF(p){
+    const [x1,y1]=p.p1,[x2,y2]=p.p2,ang=(p.angle||0)*D2R;
+    const dir=[Math.cos(ang),Math.sin(ang)],perp=[-Math.sin(ang),Math.cos(ang)];
+    const off=(p.meas[0]-x1)*perp[0]+(p.meas[1]-y1)*perp[1];
+    const d1=[x1+perp[0]*off,y1+perp[1]*off],d2=[x2+perp[0]*off,y2+perp[1]*off];
+    const len=Math.hypot(d2[0]-d1[0],d2[1]-d1[1]);
+    const th=Math.max(3,len*0.12),txt=p.text!=null?p.text:Math.round(len);
+    const L=[];const lay="Dim";
+    const line=(a,b)=>"0\nLINE\n8\n"+lay+`\n10\n${a[0]}\n20\n${a[1]}\n11\n${b[0]}\n21\n${b[1]}\n`;
+    // 延伸线
+    L.push(line([x1,y1],[x1+perp[0]*(off+3),y1+perp[1]*(off+3)]));
+    L.push(line([x2,y2],[x2+perp[0]*(off+3),y2+perp[1]*(off+3)]));
+    // 尺寸线
+    L.push(line(d1,d2));
+    // 箭头（斜线）
+    const a1=[d1[0]-dir[0]*th*0.5-perp[0]*th*0.4,d1[1]-dir[1]*th*0.5-perp[1]*th*0.4];
+    const a2=[d1[0]+dir[0]*th*0.5-perp[0]*th*0.4,d1[1]+dir[1]*th*0.5-perp[1]*th*0.4];
+    const b1=[d2[0]-dir[0]*th*0.5+perp[0]*th*0.4,d2[1]-dir[1]*th*0.5+perp[1]*th*0.4];
+    const b2=[d2[0]+dir[0]*th*0.5+perp[0]*th*0.4,d2[1]+dir[1]*th*0.5+perp[1]*th*0.4];
+    L.push(line(a1,a2));L.push(line(b1,b2));
+    // 文字
+    const mid=[(d1[0]+d2[0])/2,(d1[1]+d2[1])/2];
+    L.push("0\nTEXT\n8\n"+lay+`\n10\n${mid[0]}\n20\n${mid[1]}\n40\n${(th*0.9).toFixed(2)}\n1\n${txt}\n72\n1\n11\n${mid[0]}\n21\n${mid[1]}\n`);
+    return L.join("");
+  }
+  function toDXF(state){
+    const prims=buildPrimitives(state);
+    const layers=new Map();for(const k in DEFAULT_LAYERS)layers.set(k,DEFAULT_LAYERS[k]);
+    prims.forEach(p=>{if(p.layer)layers.set(p.layer,DEFAULT_LAYERS[p.layer]||7);});
+    let s="";
+    s+="0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n"+(UNITS_MAP[state.units]||4)+"\n0\nENDSEC\n";
+    s+="0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n"+layers.size+"\n";
+    for(const [name,color] of layers){s+="0\nLAYER\n70\n0\n2\n"+name+"\n62\n"+color+"\n6\nCONTINUOUS\n";}
+    s+="0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n";
+    s+="0\nSECTION\n2\nENTITIES\n";
+    for(const p of prims)s+=primToDXF(p);
+    s+="0\nENDSEC\n0\nEOF\n";
+    return s;
+  }
+
+  function specFromState(state){
+    return {
+      name:state.docName, units:state.units, title_block:!!state.titleBlock,
+      parts:state.parts.map(p=>({
+        type:p.type,
+        ...(p.type==="flange"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id,boltCircle:p.boltCircle,boltR:p.boltR,nBolts:p.nBolts}:{}),
+        ...(p.type==="gear"?{cx:p.cx,cy:p.cy,module:p.module,teeth:p.teeth,holeR:p.holeR}:{}),
+        ...(p.type==="plate"?{x:p.x,y:p.y,w:p.w,h:p.h,holes:(p.holes||[])}:{}),
+        ...(p.type==="bracket"?{x:p.x,y:p.y,w:p.w,h:p.h,t:p.t,holes:(p.holes||[])}:{}),
+        ...(p.type==="shaft"?{cx:p.cx,cy:p.cy,r:p.r,kw:p.kw,kd:p.kd}:{}),
+        ...(p.type==="tube"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id}:{}),
+        ...(p.type==="cone"?{cx:p.cx,cy:p.cy,r:p.r}:{}),
+        ...(p.type==="nut"?{cx:p.cx,cy:p.cy,s:p.s,d:p.d,m:p.m}:{}),
+        ...(p.type==="bolt"?{cx:p.cx,cy:p.cy,s:p.s,k:p.k,d:p.d,l:p.l}:{}),
+        ...(p.type==="bearing"?{cx:p.cx,cy:p.cy,d:p.d,D:p.D,B:p.thick}:{}),
+        ...(p.type==="pin"?{cx:p.cx,cy:p.cy,d:p.d,l:p.l}:{}),
+        thick:p.thick, out2d:p.out2d!==false, out3d:p.out3d===true, autoDim:!!p.autoDim, rot:p.rot||0, qty:p.qty||1,
+        _name:p._name
+      }))
+    };
+  }
+
+  // ---------- 体积 / 表面积 / SVG ----------
+  const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Dim:"#0d9488",Text:"#c026d3"};
+  function geomBBox(prims){
+    let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
+    const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
+    prims.forEach(p=>{
+      if(p.kind==="line"){acc(p.p1[0],p.p1[1]);acc(p.p2[0],p.p2[1]);}
+      else if(p.kind==="circle"){acc(p.center[0]-p.radius,p.center[1]-p.radius);acc(p.center[0]+p.radius,p.center[1]+p.radius);}
+      else if(p.kind==="arc"){for(let a=p.a1;a<=p.a2;a+=5*D2R){acc(p.center[0]+p.radius*Math.cos(a),p.center[1]+p.radius*Math.sin(a));}}
+      else if(p.kind==="polyline"){p.points.forEach(pt=>acc(pt[0],pt[1]));}
+      else if(p.kind==="point"){acc(p.p[0],p.p[1]);}
+      else if(p.kind==="text"){acc(p.p[0],p.p[1]);}
+      else if(p.kind==="dim"){acc(p.p1[0],p.p1[1]);acc(p.p2[0],p.p2[1]);acc(p.meas[0],p.meas[1]);
+        const ang=(p.angle||0)*D2R,perp=[-Math.sin(ang),Math.cos(ang)];
+        const off=(p.meas[0]-p.p1[0])*perp[0]+(p.meas[1]-p.p1[1])*perp[1];
+        acc(p.p1[0]+perp[0]*(off+4),p.p1[1]+perp[1]*(off+4));
+        acc(p.p2[0]+perp[0]*(off+4),p.p2[1]+perp[1]*(off+4));}
+    });
+    if(minX>maxX){minX=0;maxX=1;minY=0;maxY=1;}
+    return {minX,minY,maxX,maxY};
+  }
+  function facetVolume(tris){
+    let v=0;
+    for(const [a,b,c] of tris){
+      v += a[0]*(b[1]*c[2]-b[2]*c[1]) - a[1]*(b[0]*c[2]-b[2]*c[0]) + a[2]*(b[0]*c[1]-b[1]*c[0]);
+    }
+    return Math.abs(v)/6;
+  }
+  function partVolume(p){
+    if(p.out3d!==true) return {volume:0,area:0};
+    const solids=buildSolidContours({parts:[p],explode:0});
+    let V=0,A=0;
+    for(const s of solids){
+      const tris=solidFacets(s);
+      V+=facetVolume(tris);
+      for(const [a,b,c] of tris){
+        const ab=[b[0]-a[0],b[1]-a[1],b[2]-a[2]],ac=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
+        A+=0.5*Math.hypot(ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]);
+      }
+    }
+    return {volume:V,area:A}; // mm^3, mm^2
+  }
+  function toSVG(state){
+    const prims=buildPrimitives(state);
+    const bb=geomBBox(prims);
+    const pad=12,W=bb.maxX-bb.minX+2*pad,H=bb.maxY-bb.minY+2*pad;
+    const map=(x,y)=>[(x-bb.minX+pad).toFixed(3),(-y+bb.maxY+pad).toFixed(3)];
+    const disp=v=>String(v).replace(/%%C/g,"Ø").replace(/%%D/g,"°").replace(/%%P/g,"±");
+    let body="";
+    prims.forEach(p=>{
+      const c=SVG_COL[p.layer]||"#555";
+      if(p.kind==="line"){const a=map(p.p1[0],p.p1[1]),b=map(p.p2[0],p.p2[1]);body+=`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${c}" stroke-width="1.4"/>`;}
+      else if(p.kind==="circle"){const a=map(p.center[0],p.center[1]);body+=`<circle cx="${a[0]}" cy="${a[1]}" r="${p.radius.toFixed(3)}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
+      else if(p.kind==="arc"){const a=map(p.center[0],p.center[1]);const large=(p.a2-p.a1)>180?1:0;
+        const p1=map(p.center[0]+p.radius*Math.cos(p.a1*D2R),p.center[1]+p.radius*Math.sin(p.a1*D2R));
+        const p2=map(p.center[0]+p.radius*Math.cos(p.a2*D2R),p.center[1]+p.radius*Math.sin(p.a2*D2R));
+        body+=`<path d="M ${p1[0]} ${p1[1]} A ${p.radius} ${p.radius} 0 ${large} 0 ${p2[0]} ${p2[1]}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
+      else if(p.kind==="polyline"){const pts=p.points.map(pt=>map(pt[0],pt[1]).join(",")).join(" ");body+=`<polygon points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
+      else if(p.kind==="text"){const a=map(p.p[0],p.p[1]);body+=`<text x="${a[0]}" y="${a[1]}" font-size="12" fill="${c}" text-anchor="middle" dominant-baseline="middle">${disp(p.value)}</text>`;}
+      else if(p.kind==="dim"){const [x1,y1]=p.p1,[x2,y2]=p.p2,ang=(p.angle||0)*D2R;
+        const dir=[Math.cos(ang),Math.sin(ang)],perp=[-Math.sin(ang),Math.cos(ang)];
+        const off=(p.meas[0]-x1)*perp[0]+(p.meas[1]-y1)*perp[1];
+        const d1=map(x1+perp[0]*off,y1+perp[1]*off),d2=map(x2+perp[0]*off,y2+perp[1]*off);
+        const A=map(x1,y1),B=map(x2,y2);
+        body+=`<line x1="${A[0]}" y1="${A[1]}" x2="${d1[0]}" y2="${d1[1]}" stroke="${c}" stroke-width="1"/>`;
+        body+=`<line x1="${B[0]}" y1="${B[1]}" x2="${d2[0]}" y2="${d2[1]}" stroke="${c}" stroke-width="1"/>`;
+        body+=`<line x1="${d1[0]}" y1="${d1[1]}" x2="${d2[0]}" y2="${d2[1]}" stroke="${c}" stroke-width="1"/>`;
+        const mid=[(d1[0]+d2[0])/2,(d1[1]+d2[1])/2];
+        body+=`<text x="${mid[0]}" y="${mid[1]}" font-size="12" fill="${c}" text-anchor="middle" dominant-baseline="middle">${disp(p.text!=null?p.text:Math.round(Math.hypot(d2[0]-d1[0],d2[1]-d1[1])))}</text>`;}
+    });
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${W.toFixed(1)}" height="${H.toFixed(1)}" viewBox="0 0 ${W.toFixed(1)} ${H.toFixed(1)}">\n<rect x="0" y="0" width="${W.toFixed(1)}" height="${H.toFixed(1)}" fill="#ffffff"/>\n${body}\n</svg>\n`;
+  }
+
+  // ---------- STEP advanced_brep（解析曲面：平面 / 圆柱 / 圆锥） ----------
+  // 与 faceted_brep 不同：圆柱/圆锥/平面用真正的解析曲面 + 拓扑边描述，
+  // 不再是三角面片，导入 FreeCAD/Onshape 后是光滑曲面而非 64 边棱。
+  const _r4=v=>(Math.round(v*1e4)/1e4).toString();
+  function _isCircle(loop){
+    if(!loop||loop.length<12)return null;
+    let cx=0,cy=0;for(const p of loop){cx+=p[0];cy+=p[1];}cx/=loop.length;cy/=loop.length;
+    let rmin=1e9,rmax=-1e9;for(const p of loop){const r=Math.hypot(p[0]-cx,p[1]-cy);rmin=Math.min(rmin,r);rmax=Math.max(rmax,r);}
+    return (rmax-rmin<1e-3&&rmax>1e-6)?{cx,cy,r:rmax}:null;
+  }
+  const _line=(a,b)=>({type:"line",a,b});
+  const _arc=(c,r,z)=>{const a=[c[0]+r,c[1],z];return {type:"arc",center:[c[0],c[1],z],r,z,a,b:a};};
+  function _advCap(outer,holes,z,isTop,oc){
+    const Z=isTop?[0,0,1]:[0,0,-1];
+    const bounds=[];
+    if(oc)bounds.push([_arc([oc.cx,oc.cy],oc.r,z)]);
+    else{const L=[];for(let i=0;i<outer.length;i++){const a=outer[i],b=outer[(i+1)%outer.length];L.push(_line([a[0],a[1],z],[b[0],b[1],z]));}bounds.push(L);}
+    for(const hole of holes){const hc=_isCircle(hole);if(hc)bounds.push([_arc([hc.cx,hc.cy],hc.r,z)]);}
+    return {kind:"plane",O:[0,0,z],Z,X:[1,0,0],arcCCW:isTop,sameSense:true,bounds};
+  }
+  function _advCyl(cx,cy,r,h,inner){
+    const sb=[cx+r,cy,0],st=[cx+r,cy,h];
+    const loop=[_arc([cx,cy],r,0),_line(sb,st),_arc([cx,cy],r,h),_line(st,sb)];
+    return {kind:"cyl",O:[cx,cy,0],Z:[0,0,1],X:[1,0,0],R:r,arcCCW:true,sameSense:!inner,bounds:[loop]};
+  }
+  function _advPoly(outer,h){
+    const C=[0,0,0];for(const p of outer){C[0]+=p[0];C[1]+=p[1];}C[0]/=outer.length;C[1]/=outer.length;
+    const out=[];
+    for(let i=0;i<outer.length;i++){
+      const a=outer[i],b=outer[(i+1)%outer.length];
+      const d=[b[0]-a[0],b[1]-a[1],0];const dl=Math.hypot(d[0],d[1])||1;
+      let n=[d[1],-d[0],0];const m=[(a[0]+b[0])/2,(a[1]+b[1])/2,0];
+      if(n[0]*(m[0]-C[0])+n[1]*(m[1]-C[1])<0)n=[-n[0],-n[1],0];
+      const nl=Math.hypot(n[0],n[1])||1;n=[n[0]/nl,n[1]/nl,0];
+      const X=[d[0]/dl,d[1]/dl,0];
+      const loop=[_line([a[0],a[1],0],[b[0],b[1],0]),_line([b[0],b[1],0],[b[0],b[1],h]),_line([b[0],b[1],h],[a[0],a[1],h]),_line([a[0],a[1],h],[a[0],a[1],0])];
+      out.push({kind:"plane",O:[a[0],a[1],0],Z:n,X,arcCCW:true,sameSense:true,bounds:[loop]});
+    }
+    return out;
+  }
+  function _advCone(cx,cy,r1,r2,h,frustum){
+    const semi=Math.atan2(r2-r1,h);
+    let bounds;
+    if(frustum){const sb=[cx+r1,cy,0],st=[cx+r2,cy,h];bounds=[[_arc([cx,cy],r1,0),_line(sb,st),_arc([cx,cy],r2,h),_line(st,sb)]];}
+    else{bounds=[[_arc([cx,cy],r1,0)]];}
+    return {kind:"cone",O:[cx,cy,0],Z:[0,0,1],X:[1,0,0],R:r1,semi,arcCCW:true,sameSense:true,bounds};
+  }
+  function _solidAdv(s){
+    const h=s.thick,oc=_isCircle(s.outer),faces=[];
+    faces.push(_advCap(s.outer,s.holes,0,false,oc));
+    faces.push(_advCap(s.outer,s.holes,h,true,oc));
+    if(s.cone)faces.push(_advCone(s.cx,s.cy,s.R,h,false));
+    else if(s.frustum)faces.push(_advCone(s.cx,s.cy,s.r1,s.r2,h,true));
+    else{if(oc)faces.push(_advCyl(oc.cx,oc.cy,oc.r,h,false));else faces.push(..._advPoly(s.outer,h));
+      for(const hole of s.holes){const hc=_isCircle(hole);if(hc)faces.push(_advCyl(hc.cx,hc.cy,hc.r,h,true));}}
+    return faces;
+  }
+  function toSTEPAdvanced(state,name="CAD"){
+    const solids=buildSolidContours(state);
+    if(solids.length===0)return ["",0];
+    const allFaces=[];solids.forEach(s=>allFaces.push(..._solidAdv(s)));
+    let id=1;const E=[];
+    const cpMap=new Map(),vpMap=new Map(),d3Map=new Map();
+    const fk=v=>_r4(v[0])+","+_r4(v[1])+","+_r4(v[2]);
+    const cp=P=>{const k=fk(P);if(cpMap.has(k))return cpMap.get(k);const c=id++;E.push(`#${c} = CARTESIAN_POINT( ' ', ( ${_r4(P[0])}, ${_r4(P[1])}, ${_r4(P[2])} ) ) ;`);cpMap.set(k,c);return c;};
+    const vp=P=>{const c=cp(P),k="v"+c;if(vpMap.has(k))return vpMap.get(k);const v=id++;E.push(`#${v} = VERTEX_POINT( ' ', #${c} ) ;`);vpMap.set(k,v);return v;};
+    const d3=v=>{const k=fk(v);if(d3Map.has(k))return d3Map.get(k);const c=id++;E.push(`#${c} = DIRECTION( ' ', ( ${_r4(v[0])}, ${_r4(v[1])}, ${_r4(v[2])} ) ) ;`);d3Map.set(k,c);return c;};
+    const axis=(O,Z,X)=>{const a=id++;E.push(`#${a} = AXIS2_PLACEMENT_3D( ' ', #${cp(O)}, #${d3(Z)}, #${d3(X)} ) ;`);return a;};
+    function curve3d(e){
+      if(e.type==="line"){const p1=cp(e.a),p2=cp(e.b);const d=[e.b[0]-e.a[0],e.b[1]-e.a[1],e.b[2]-e.a[2]];const dl=Math.hypot(d[0],d[1],d[2])||1;
+        const dv=id++;E.push(`#${dv} = DIRECTION( ' ', ( ${_r4(d[0]/dl)}, ${_r4(d[1]/dl)}, ${_r4(d[2]/dl)} ) ) ;`);
+        const vec=id++;E.push(`#${vec} = VECTOR( ' ', #${dv}, ${_r4(dl)} ) ;`);
+        const ln=id++;E.push(`#${ln} = LINE( ' ', #${p1}, #${vec} ) ;`);return ln;}
+      const O=[e.center[0],e.center[1],e.z];const ax=axis(O,[0,0,1],[1,0,0]);const c=id++;E.push(`#${c} = CIRCLE( ' ', #${ax}, ${_r4(e.r)} ) ;`);return c;
+    }
+    const faceIds=[];
+    for(const f of allFaces){
+      let surfId;
+      if(f.kind==="plane"){const ax=axis(f.O,f.Z,f.X);surfId=id++;E.push(`#${surfId} = PLANE( ' ', #${ax} ) ;`);}
+      else if(f.kind==="cyl"){const ax=axis(f.O,f.Z,f.X);surfId=id++;E.push(`#${surfId} = CYLINDRICAL_SURFACE( ' ', #${ax}, ${_r4(f.R)} ) ;`);}
+      else{const ax=axis(f.O,f.Z,f.X);surfId=id++;E.push(`#${surfId} = CONICAL_SURFACE( ' ', #${ax}, ${_r4(f.R)}, ${_r4(f.semi)} ) ;`);}
+      const boundIds=[];
+      for(let bi=0;bi<f.bounds.length;bi++){
+        const loop=f.bounds[bi];const oeIds=[];
+        for(const e of loop){
+          const c3=curve3d(e);
+          const ec=id++;E.push(`#${ec} = EDGE_CURVE( ' ', #${c3}, .T. ) ;`);
+          const sv=vp(e.a),ev=vp(e.b);
+          let orient=".T.";if(e.type==="arc")orient=f.arcCCW?".T.":".F.";
+          const oe=id++;E.push(`#${oe} = ORIENTED_EDGE( ' ', #${ec}, #${ec}, #${sv}, #${ev}, ${orient} ) ;`);
+          oeIds.push(oe);
+        }
+        const lp=id++;E.push(`#${lp} = EDGE_LOOP( ' ', ( ${oeIds.map(x=>"#"+x).join(", ")} ) ) ;`);
+        const isOuter=bi===0;
+        const bo=f.sameSense?(isOuter?".T.":".F."):(isOuter?".F.":".T.");
+        const fb=id++;E.push(`#${fb} = ${isOuter?"FACE_OUTER_BOUND":"FACE_BOUND"}( ' ', #${lp}, ${bo} ) ;`);
+        boundIds.push(fb);
+      }
+      const fs=id++;E.push(`#${fs} = ADVANCED_FACE( ' ', #${surfId}, ( ${boundIds.map(x=>"#"+x).join(", ")} ), ${f.sameSense?".T.":".F."} ) ;`);
+      faceIds.push(fs);
+    }
+    const shell=id++;E.push(`#${shell} = CLOSED_SHELL( ' ', ( ${faceIds.map(x=>"#"+x).join(", ")} ) ) ;`);
+    const brep=id++;E.push(`#${brep} = MANIFOLD_SOLID_BREP( ' ', #${shell} ) ;`);
+    const now=new Date().toISOString().replace(/[-:]/g,"").split(".")[0];
+    let s="ISO-10303-21;\nHEADER;\n";
+    s+=`FILE_DESCRIPTION( ( '' ), 'CAD Workbench advanced_brep' );\n`;
+    s+=`FILE_NAME( '${(name||"part")}.step', '${now}', ( 'CAD Workbench' ), ( '' ), 'v1', 'CadCore', '' );\n`;
+    s+=`FILE_SCHEMA( ( 'CONFIG_CONTROL_DESIGN' ) );\nENDSEC;\nDATA;\n`;
+    s+=E.join("\n")+"\nENDSEC;\nEND-ISO-10303-21;\n";
+    return [s,faceIds.length];
+  }
+
+  return {buildPrimitives,buildSolidContours,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP};
+})();
+
+/* =========================================================================
+ * UI 层
+ * ========================================================================= */
+(function(){
+  const TYPE_LABEL={flange:"法兰",gear:"齿轮",plate:"带孔板",bracket:"支架",shaft:"轴",tube:"管",cone:"圆锥",nut:"螺母",bolt:"螺栓",bearing:"轴承",pin:"圆锥销"};
+  const GB={
+    bolt:{label:"六角头螺栓 GB/T 5782",sizes:{
+      "M3":{d:3,s:5.5,k:2.0,l:20},"M4":{d:4,s:7.0,k:2.8,l:25},"M5":{d:5,s:8.0,k:3.5,l:30},
+      "M6":{d:6,s:10.0,k:4.0,l:35},"M8":{d:8,s:13.0,k:5.3,l:45},"M10":{d:10,s:16.0,k:6.4,l:55},
+      "M12":{d:12,s:18.0,k:7.5,l:60},"M16":{d:16,s:24.0,k:10.0,l:75},"M20":{d:20,s:30.0,k:12.5,l:90}}},
+    nut:{label:"六角螺母 GB/T 6170",sizes:{
+      "M3":{d:3,s:5.5,m:2.4},"M4":{d:4,s:7.0,m:3.2},"M5":{d:5,s:8.0,m:4.0},"M6":{d:6,s:10.0,m:5.0},
+      "M8":{d:8,s:13.0,m:6.5},"M10":{d:10,s:16.0,m:8.0},"M12":{d:12,s:18.0,m:10.0},"M16":{d:16,s:24.0,m:13.0},"M20":{d:20,s:30.0,m:16.0}}},
+    washer:{label:"平垫圈 GB/T 97.1",sizes:{
+      "M3":{d:3,d1:3.2,d2:7,h:0.5},"M4":{d:4,d1:4.3,d2:9,h:0.8},"M5":{d:5,d1:5.3,d2:10,h:1.0},
+      "M6":{d:6,d1:6.4,d2:12,h:1.6},"M8":{d:8,d1:8.4,d2:16,h:1.6},"M10":{d:10,d1:10.5,d2:20,h:2.0},
+      "M12":{d:12,d1:13,d2:24,h:2.5},"M16":{d:16,d1:17,d2:30,h:3.0},"M20":{d:20,d1:21,d2:37,h:3.0}}},
+    bearing:{label:"深沟球轴承 GB/T 276",sizes:{
+      "6000":{d:10,D:26,B:8},"6001":{d:12,D:28,B:8},"6002":{d:15,D:32,B:9},"6003":{d:17,D:35,B:10},
+      "6004":{d:20,D:42,B:12},"6005":{d:25,D:47,B:12},"6006":{d:30,D:55,B:13},"6007":{d:35,D:62,B:14},
+      "6008":{d:40,D:68,B:15},"6009":{d:45,D:75,B:16},"6010":{d:50,D:80,B:16},
+      "6200":{d:10,D:30,B:9},"6201":{d:12,D:32,B:10},"6202":{d:15,D:35,B:11},"6203":{d:17,D:40,B:12},
+      "6204":{d:20,D:47,B:14},"6205":{d:25,D:52,B:15},"6206":{d:30,D:62,B:16},"6207":{d:35,D:72,B:17},
+      "6208":{d:40,D:80,B:18},"6209":{d:45,D:85,B:19},"6210":{d:50,D:90,B:20}}},
+    pin:{label:"圆锥销 GB/T 117",sizes:{
+      "1×10":{d:1,l:10},"1.5×12":{d:1.5,l:12},"2×16":{d:2,l:16},"2.5×20":{d:2.5,l:20},
+      "3×20":{d:3,l:20},"4×24":{d:4,l:24},"5×28":{d:5,l:28},"6×32":{d:6,l:32},"8×40":{d:8,l:40},"10×50":{d:10,l:50}}},
+    key:{label:"普通平键 GB/T 1096",sizes:{
+      "6×6×20":{b:6,h:6,L:20},"8×7×25":{b:8,h:7,L:25},"10×8×30":{b:10,h:8,L:30},
+      "12×8×36":{b:12,h:8,L:36},"14×9×40":{b:14,h:9,L:40},"16×10×45":{b:16,h:10,L:45},
+      "18×11×50":{b:18,h:11,L:50},"20×12×56":{b:20,h:12,L:56}}}
+  };
+  function gbPart(type,key){
+    const g=GB[type].sizes[key];
+    if(type==="key"){const base=defaultPart("plate");
+      Object.assign(base,{x:-g.L/2,y:-g.b/2,w:g.L,h:g.b,holes:[],autoDim:true,_name:`平键 ${key} · GB/T 1096`});
+      return base;}
+    const base = type==="washer" ? defaultPart("tube") : defaultPart(type);
+    if(type==="bolt")Object.assign(base,{s:g.s,k:g.k,d:g.d,l:g.l,_name:`螺栓 ${key} · GB/T 5782`});
+    else if(type==="nut")Object.assign(base,{s:g.s,d:g.d,m:g.m,_name:`螺母 ${key} · GB/T 6170`});
+    else if(type==="washer")Object.assign(base,{od:g.d2,id:g.d1,thick:g.h,_name:`垫圈 ${key} · GB/T 97.1`,out3d:true});
+    else if(type==="bearing")Object.assign(base,{d:g.d,D:g.D,thick:g.B,_name:`轴承 ${key} · GB/T 276`});
+    else if(type==="pin")Object.assign(base,{d:g.d,l:g.l,_name:`圆锥销 ${key} · GB/T 117`});
+    return base;
+  }
+  const UID=()=>Math.random().toString(36).slice(2,8);
+  let state, selectedId=null, activeTab="2d";
+
+  function defaultPart(type){
+    const base={_id:UID(),type,_name:TYPE_LABEL[type],out2d:true,out3d:false,autoDim:true,thick:12,rot:0,qty:1};
+    if(type==="flange")return {...base,cx:0,cy:0,od:120,id:50,boltCircle:95,boltR:6,nBolts:6};
+    if(type==="gear")return {...base,cx:0,cy:0,module:3,teeth:18,holeR:10};
+    if(type==="plate")return {...base,x:-60,y:-40,w:120,h:80,holes:[{cx:-45,cy:-25,r:5},{cx:45,cy:-25,r:5}]};
+    if(type==="bracket")return {...base,x:0,y:0,w:120,h:90,t:15,holes:[{cx:25,cy:-25,r:6}]};
+    if(type==="shaft")return {...base,cx:0,cy:0,r:30,kw:8,kd:5};
+    if(type==="tube")return {...base,cx:0,cy:0,od:80,id:40};
+    if(type==="cone")return {...base,cx:0,cy:0,r:40,thick:60,out2d:false,out3d:true,autoDim:false};
+    if(type==="nut")return {...base,cx:0,cy:0,s:10,d:6,m:5,out3d:true};
+    if(type==="bolt")return {...base,cx:0,cy:0,s:10,k:6.4,d:6,l:35,out3d:false};
+    if(type==="bearing")return {...base,cx:0,cy:0,d:10,D:26,B:8,out3d:true,thick:8};
+    if(type==="pin")return {...base,cx:0,cy:0,d:6,l:50,out3d:true,autoDim:true};
+    return base;
+  }
+  function demoState(){
+    return {
+      docName:"示例图纸", units:"mm", titleBlock:false, explode:0,
+      parts:[
+        {...defaultPart("flange"),cx:0,cy:0},
+        {...defaultPart("gear"),cx:0,cy:175,autoDim:true},
+        {...defaultPart("plate"),x:-70,y:-110,w:140,h:80,holes:[{cx:-50,cy:-70,r:5},{cx:50,cy:-70,r:5},{cx:0,cy:-40,r:10}]},
+        {...defaultPart("cone"),cx:140,cy:0},
+        {...defaultPart("shaft"),cx:-140,cy:0,out3d:true},
+      ]
+    };
+  }
+  function newState(){return {docName:"未命名图纸",units:"mm",titleBlock:false,explode:0,parts:[defaultPart("flange")]};}
+
+  // ---------- DOM ----------
+  const $=id=>document.getElementById(id);
+  const partList=$("partList"), partForm=$("partForm"), cv=$("cv"), wrap=$("canvasWrap"),
+        legend=$("legend"), statHint=$("statHint");
+  // HTML 转义：用户录入文本（如零件名）进 innerHTML 前必须转义，防 DOM XSS
+  const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+
+  function render(){
+    // 列表
+    partList.innerHTML="";
+    if(state.parts.length===0){
+      partList.innerHTML='<div class="empty">还没有零件。在上方选择类型后点「+ 添加」。</div>';
+    }
+    state.parts.forEach((p,i)=>{
+      const el=document.createElement("div");
+      el.className="part-item"+(p._id===selectedId?" active":"");
+      const tags=[p.out2d!==false?"2D":"",p.out3d===true?"3D":""].filter(Boolean).join("·");
+      el.innerHTML=`<span class="pbadge">${(TYPE_LABEL[p.type]||'?')[0]}</span>
+        <span class="pmeta">
+          <span class="pname">${esc(p._name)||TYPE_LABEL[p.type]}</span>
+          <span class="ptype">${TYPE_LABEL[p.type]}${tags?' · '+tags:''}</span>
+        </span>
+        <span class="mini">
+          <button class="icon-btn" data-act="up" title="上移">↑</button>
+          <button class="icon-btn" data-act="down" title="下移">↓</button>
+          <button class="icon-btn del" data-act="del" title="删除">✕</button>
+        </span>`;
+      el.addEventListener("click",e=>{
+        if(e.target.dataset.act){e.stopPropagation();
+          const a=e.target.dataset.act;
+          if(a==="del"){state.parts.splice(i,1);if(selectedId===p._id)selectedId=null;}
+          if(a==="up"&&i>0){[state.parts[i-1],state.parts[i]]=[state.parts[i],state.parts[i-1]];}
+          if(a==="down"&&i<state.parts.length-1){[state.parts[i+1],state.parts[i]]=[state.parts[i],state.parts[i+1]];}
+          render();return;}
+        selectedId=p.id;render();
+      });
+      partList.appendChild(el);
+    });
+    renderForm();
+    draw();
+  }
+
+  function renderForm(){
+    const p=state.parts.find(x=>x._id===selectedId);
+    if(!p){partForm.innerHTML='<div class="empty">选择一个零件以编辑参数，或添加新零件。</div>';return;}
+    let rows="";
+    const num=(label,key,val)=>`<div class="row"><label>${label}</label><input type="number" data-k="${key}" value="${val}"></div>`;
+    if(p.type==="flange"){
+      rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("外径 OD","od",p.od)
+           +num("内径 ID","id",p.id)+num("螺栓圆 Ø","boltCircle",p.boltCircle)
+           +num("螺栓孔 R","boltR",p.boltR)+num("螺栓数","nBolts",p.nBolts);
+    } else if(p.type==="gear"){
+      rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("模数 m","module",p.module)
+           +num("齿数 z","teeth",p.teeth)+num("轴孔 R","holeR",p.holeR);
+    } else if(p.type==="plate"){
+      rows+=num("左下 X","x",p.x)+num("左下 Y","y",p.y)+num("宽 W","w",p.w)+num("高 H","h",p.h);
+      rows+=holesUI(p);
+    } else if(p.type==="bracket"){
+      rows+=num("左下 X","x",p.x)+num("左下 Y","y",p.y)+num("宽 W","w",p.w)+num("高 H","h",p.h)+num("立板厚 t","t",p.t);
+      rows+=holesUI(p);
+    } else if(p.type==="shaft"){
+      rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("半径 R","r",p.r)
+           +num("键宽 kw","kw",p.kw)+num("键深 kd","kd",p.kd);
+    } else if(p.type==="nut"){
+      rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("对边 s","s",p.s)+num("孔径 d","d",p.d)+num("高度 m","m",p.m);
+    } else if(p.type==="bolt"){
+      rows+=num("起点 X","cx",p.cx)+num("轴线 Y","cy",p.cy)+num("头部对边 s","s",p.s)+num("头部高 k","k",p.k)+num("杆径 d","d",p.d)+num("杆长 l","l",p.l);
+    } else if(p.type==="bearing"){
+      rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("内径 d","d",p.d)+num("外径 D","D",p.D);
+    } else if(p.type==="tube"){
+      rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("外径 OD","od",p.od)+num("内径 ID","id",p.id);
+    } else if(p.type==="cone"){
+      rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("底半径 R","r",p.r);
+    } else if(p.type==="pin"){
+      rows+=num("轴线 X","cx",p.cx)+num("轴线 Y","cy",p.cy)+num("小端径 d","d",p.d)+num("长度 l","l",p.l);
+    }
+    partForm.innerHTML=`
+      <h3>✎ ${TYPE_LABEL[p.type]} 参数
+        <span class="spacer" style="flex:1"></span>
+        <input type="text" data-k="_name" value="${esc(p._name)}" placeholder="零件名" style="width:120px;padding:3px 8px;font-size:12px">
+      </h3>
+      <div class="checks">
+        <label class="check"><input type="checkbox" data-k="out2d" ${p.out2d!==false?"checked":""}> 出 2D</label>
+        <label class="check"><input type="checkbox" data-k="out3d" ${p.out3d===true?"checked":""}> 出 3D</label>
+        <label class="check"><input type="checkbox" data-k="autoDim" ${p.autoDim?"checked":""}> 自动标注</label>
+      </div>
+      ${p.out3d===true?(p.type==="cone"?num("高度 h","thick",p.thick):p.type==="bearing"?num("宽度 B","thick",p.thick):num("厚度 thick","thick",p.thick)):""}
+      ${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}
+    `;
+    partForm.querySelectorAll("input").forEach(inp=>{
+      inp.addEventListener("input",()=>{
+        const k=inp.dataset.k;
+        if(inp.type==="checkbox"){p[k]=inp.checked;renderForm();draw();renderListTags();return;}
+        else if(k==="_name"){p._name=inp.value;}
+        else if(k==="thick"||k==="t"||k==="nBolts"){p[k]=inp.value===""?0:Number(inp.value);}
+        else {p[k]=inp.value===""?0:Number(inp.value);}
+        draw();
+        // 更新列表标签中的 2D/3D
+        renderListTags();
+      });
+    });
+    partForm.querySelectorAll("[data-hole-cx],[data-hole-cy],[data-hole-r]").forEach(()=>{});
+    partForm.querySelectorAll("button[data-hole-act]").forEach(b=>{
+      b.addEventListener("click",()=>{
+        const act=b.dataset.holeAct;
+        if(act==="add"){p.holes=p.holes||[];p.holes.push({cx:0,cy:0,r:5});}
+        else if(act==="del"){p.holes.splice(+b.dataset.idx,1);}
+        renderForm();draw();
+      });
+    });
+    partForm.querySelectorAll("[data-hk]").forEach(inp=>{
+      inp.addEventListener("input",()=>{
+        const idx=+inp.dataset.idx, sub=inp.dataset.hk;
+        p.holes[idx][sub]=Number(inp.value);draw();
+      });
+    });
+  }
+  function holesUI(p){
+    let h=p.holes||[];
+    let s=`<div class="holes-title">孔 (Holes)
+      <button class="btn sm" data-hole-act="add" style="margin-left:auto">+ 加孔</button></div>`;
+    h.forEach((o,i)=>{
+      s+=`<div class="hole-row">
+        <input data-hk="cx" data-idx="${i}" type="number" value="${o.cx}" placeholder="cx">
+        <input data-hk="cy" data-idx="${i}" type="number" value="${o.cy}" placeholder="cy">
+        <input data-hk="r" data-idx="${i}" type="number" value="${o.r}" placeholder="r">
+        <button class="icon-btn del" data-hole-act="del" data-idx="${i}">✕</button>
+      </div>`;
+    });
+    return s;
+  }
+  function renderListTags(){
+    state.parts.forEach((p,i)=>{
+      const el=partList.children[i];if(!el)return;
+      const tags=[p.out2d!==false?"2D":"",p.out3d===true?"3D":""].filter(Boolean).join("·");
+      const t=el.querySelector(".ptype");if(t)t.textContent=`${TYPE_LABEL[p.type]}${tags?' · '+tags:''}`;
+    });
+  }
+
+  // ---------- 绘制 ----------
+  function fitAndDraw(ctx,W,H,items,proj){
+    // items: 需要参与 bbox 的点集；proj(point)->[x,y] 当前坐标
+    return null;
+  }
+  function draw(){
+    const dpr=window.devicePixelRatio||1;
+    const W=wrap.clientWidth,H=wrap.clientHeight;
+    cv.width=W*dpr;cv.height=H*dpr;
+    const ctx=cv.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.clearRect(0,0,W,H);
+    if(activeTab==="2d")draw2D(ctx,W,H);else draw3D(ctx,W,H);
+  }
+
+  function draw2D(ctx,W,H){
+    const prims=CadCore.buildPrimitives(state);
+    if(prims.length===0){statHint.textContent="";return;}
+    // bbox
+    let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
+    const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
+    prims.forEach(p=>{
+      if(p.kind==="line"){acc(...p.p1);acc(...p.p2);}
+      else if(p.kind==="circle"){acc(p.center[0]-p.radius,p.center[1]-p.radius);acc(p.center[0]+p.radius,p.center[1]+p.radius);}
+      else if(p.kind==="arc"){for(let a=p.a1;a<=p.a2;a+=5){acc(p.center[0]+p.radius*Math.cos(a*D2R),p.center[1]+p.radius*Math.sin(a*D2R));}}
+      else if(p.kind==="polyline"){p.points.forEach(pt=>acc(...pt));}
+      else if(p.kind==="point"){acc(...p.p);}
+      else if(p.kind==="text"){acc(p.p[0],p.p[1]);}
+      else if(p.kind==="dim"){acc(...p.p1);acc(...p.p2);acc(...p.meas);
+        // 延伸线端
+        const ang=(p.angle||0)*D2R,perp=[-Math.sin(ang),Math.cos(ang)];
+        const off=(p.meas[0]-p.p1[0])*perp[0]+(p.meas[1]-p.p1[1])*perp[1];
+        acc(p.p1[0]+perp[0]*(off+4),p.p1[1]+perp[1]*(off+4));
+        acc(p.p2[0]+perp[0]*(off+4),p.p2[1]+perp[1]*(off+4));
+      }
+    });
+    const pad=20,bw=Math.max(maxX-minX,1),bh=Math.max(maxY-minY,1);
+    const scale=Math.min((W-2*pad)/bw,(H-2*pad)/bh);
+    const cx0=(minX+maxX)/2,cy0=(minY+maxY)/2;
+    const tf=(x,y)=>[W/2+(x-cx0)*scale,H/2-(y-cy0)*scale];
+    const dark=document.body.classList.contains("theme-dark");
+    const COL=dark?{Part:"#e6e8eb",Holes:"#ff6b6e",Center:"#ffd43b",Hidden:"#69db7c",Dim:"#2dd4bf",Text:"#e879f9"}:
+                   {Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",Text:"#c026d3"};
+    const colOf=l=>COL[l]||"#555";
+    ctx.lineWidth=1.4;ctx.font="12px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";
+    const disp=v=>String(v).replace(/%%C/g,"⌀").replace(/%%D/g,"°").replace(/%%P/g,"±");
+    prims.forEach(p=>{
+      ctx.strokeStyle=colOf(p.layer);ctx.fillStyle=colOf(p.layer);
+      if(p.kind==="line"){const a=tf(...p.p1),b=tf(...p.p2);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
+      else if(p.kind==="circle"){const c=tf(...p.center);ctx.beginPath();ctx.arc(c[0],c[1],p.radius*scale,0,7);ctx.stroke();}
+      else if(p.kind==="arc"){const c=tf(...p.center);ctx.beginPath();ctx.arc(c[0],c[1],p.radius*scale,p.a1*D2R,-p.a2*D2R,false);ctx.stroke();}
+      else if(p.kind==="polyline"){ctx.beginPath();p.points.forEach((pt,i)=>{const q=tf(...pt);i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});if(p.closed)ctx.closePath();ctx.stroke();}
+      else if(p.kind==="point"){const a=tf(...p.p);ctx.fillRect(a[0]-2,a[1]-2,4,4);}
+      else if(p.kind==="text"){const a=tf(...p.p);ctx.fillText(disp(p.value),a[0],a[1]);}
+      else if(p.kind==="dim"){
+        const [x1,y1]=p.p1,[x2,y2]=p.p2,ang=(p.angle||0)*D2R;
+        const dir=[Math.cos(ang),Math.sin(ang)],perp=[-Math.sin(ang),Math.cos(ang)];
+        const off=(p.meas[0]-x1)*perp[0]+(p.meas[1]-y1)*perp[1];
+        const d1=[x1+perp[0]*off,y1+perp[1]*off],d2=[x2+perp[0]*off,y2+perp[1]*off];
+        const len=Math.hypot(d2[0]-d1[0],d2[1]-d1[1]);const th=Math.max(3,len*0.12);
+        const A=tf(x1,y1),B=tf(x2,y2),D1=tf(...d1),D2=tf(...d2);
+        const ex=perp[0]*3*scale,ey=-perp[1]*3*scale;
+        ctx.lineWidth=1;
+        ctx.beginPath();ctx.moveTo(A[0],A[1]);ctx.lineTo(D1[0]+ex,D1[1]+ey);ctx.moveTo(B[0],B[1]);ctx.lineTo(D2[0]+ex,D2[1]+ey);ctx.stroke();
+        ctx.beginPath();ctx.moveTo(D1[0],D1[1]);ctx.lineTo(D2[0],D2[1]);ctx.stroke();
+        const ah=th*0.5*scale;
+        ctx.beginPath();
+        ctx.moveTo(D1[0],D1[1]);ctx.lineTo(D1[0]-dir[0]*ah-perp[0]*ah*0.7,D1[1]+dir[1]*ah-perp[1]*ah*0.7);
+        ctx.moveTo(D1[0],D1[1]);ctx.lineTo(D1[0]+dir[0]*ah-perp[0]*ah*0.7,D1[1]-dir[1]*ah-perp[1]*ah*0.7);
+        ctx.moveTo(D2[0],D2[1]);ctx.lineTo(D2[0]-dir[0]*ah+perp[0]*ah*0.7,D2[1]+dir[1]*ah+perp[1]*ah*0.7);
+        ctx.moveTo(D2[0],D2[1]);ctx.lineTo(D2[0]+dir[0]*ah+perp[0]*ah*0.7,D2[1]-dir[1]*ah+perp[1]*ah*0.7);
+        ctx.stroke();
+        ctx.fillStyle=colOf("Dim");const mid=t=>[(D1[0]+D2[0])/2,(D1[1]+D2[1])/2];const m=mid();
+        ctx.save();ctx.translate(m[0],m[1]);if(Math.abs(dir[0])<0.5)ctx.rotate(-Math.PI/2);
+        ctx.fillText(disp(p.text!=null?p.text:Math.round(len)),0,0);ctx.restore();
+        ctx.lineWidth=1.4;
+      }
+    });
+    legend.innerHTML=`<span><i style="background:${COL.Part}"></i>Part</span><span><i style="background:${COL.Holes}"></i>Holes</span>
+      <span><i style="background:${COL.Center}"></i>Center</span><span><i style="background:${COL.Dim}"></i>Dim</span>`;
+    statHint.textContent=`零件 ${state.parts.length} · 图元 ${prims.length}`;
+  }
+
+  function draw3D(ctx,W,H){
+    const solids=CadCore.buildSolidContours(state);
+    const dark=document.body.classList.contains("theme-dark");
+    const stroke3d=dark?"#e6e8eb":"#1f2329";
+    if(solids.length===0){ctx.fillStyle=dark?"#9aa4b2":"#6b7280";ctx.font="14px sans-serif";ctx.textAlign="center";
+      ctx.fillText("没有开启 3D 的零件（勾选零件「出 3D」）",W/2,H/2);statHint.textContent="";legend.innerHTML="";return;}
+    const cos30=Math.cos(Math.PI/6),sin30=Math.sin(Math.PI/6);
+    const iso=(x,y,z)=>[(x-y)*cos30,(x+y)*sin30-z];
+    let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
+    const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
+    solids.forEach(s=>{const all=[s.outer].concat(s.holes);
+      all.forEach(loop=>loop.forEach(pt=>{const q=iso(pt[0],pt[1],s.thick);acc(q[0],q[1]);const r=iso(pt[0],pt[1],0);acc(r[0],r[1]);}));
+      if(s.cone){const a=iso(s.apex[0],s.apex[1],s.apex[2]);acc(a[0],a[1]);}});
+    const pad=30,bw=Math.max(maxX-minX,1),bh=Math.max(maxY-minY,1);
+    const scale=Math.min((W-2*pad)/bw,(H-2*pad)/bh)*0.95;
+    const cx0=(minX+maxX)/2,cy0=(minY+maxY)/2;
+    const tf=(x,y)=>[W/2+(x-cx0)*scale,H/2-(y-cy0)*scale];
+    ctx.strokeStyle=stroke3d;ctx.lineWidth=1.2;
+    solids.forEach(s=>{
+      if(s.cone){
+        const a=tf(...iso(s.apex[0],s.apex[1],s.apex[2]));
+        const drawBase=z=>{ctx.beginPath();s.outer.forEach((pt,i)=>{const q=tf(...iso(pt[0],pt[1],z));i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});ctx.closePath();ctx.stroke();};
+        drawBase(0);
+        const stepO=Math.max(1,Math.floor(s.outer.length/26));
+        for(let i=0;i<s.outer.length;i+=stepO){const b=tf(...iso(s.outer[i][0],s.outer[i][1],0));
+          ctx.beginPath();ctx.moveTo(b[0],b[1]);ctx.lineTo(a[0],a[1]);ctx.stroke();}
+        return;
+      }
+      if(s.frustum){
+        const bot=s.outer;
+        const top=bot.map(pt=>{const a=Math.atan2(pt[1]-s.cy,pt[0]-s.cx);return [s.cx+s.r2*Math.cos(a),s.cy+s.r2*Math.sin(a)];});
+        const drawLoopZ=(loop,z)=>{ctx.beginPath();loop.forEach((pt,i)=>{const q=tf(...iso(pt[0],pt[1],z));i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});ctx.closePath();ctx.stroke();};
+        drawLoopZ(bot,0);drawLoopZ(top,s.thick);
+        const stepO=Math.max(1,Math.floor(bot.length/26));
+        for(let i=0;i<bot.length;i+=stepO){const a=tf(...iso(bot[i][0],bot[i][1],0)),b=tf(...iso(top[i][0],top[i][1],s.thick));
+          ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
+        return;
+      }
+      const drawLoop=(loop,z)=>{ctx.beginPath();loop.forEach((pt,i)=>{const q=tf(...iso(pt[0],pt[1],z));i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});ctx.closePath();ctx.stroke();};
+      drawLoop(s.outer,s.thick);drawLoop(s.outer,0);
+      s.holes.forEach(h=>{drawLoop(h,s.thick);drawLoop(h,0);});
+      // 竖直线（稀疏）
+      const stepO=Math.max(1,Math.floor(s.outer.length/26));
+      const vert=(loop,z1,z2)=>{for(let i=0;i<loop.length;i+=stepO){const a=tf(...iso(loop[i][0],loop[i][1],z1)),b=tf(...iso(loop[i][0],loop[i][1],z2));
+        ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}};
+      vert(s.outer,s.thick,0);
+      const stepH=Math.max(1,Math.floor(32/8));
+      s.holes.forEach(h=>{for(let i=0;i<h.length;i+=Math.max(1,Math.floor(h.length/16))){
+        const a=tf(...iso(h[i][0],h[i][1],s.thick)),b=tf(...iso(h[i][0],h[i][1],0));
+        ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}});
+    });
+    legend.innerHTML=`<span><i style="background:${stroke3d}"></i>等轴测线框（顶/底轮廓+侧壁）</span>`;
+    let faces=0;solids.forEach(s=>{faces+=(1+s.holes.length)*2;});
+    statHint.textContent=`3D 实体 ${solids.length}`;
+  }
+
+  // ---------- 导出 ----------
+  function download(name,content,mime){
+    const blob=new Blob([content],{type:mime||"application/octet-stream"});
+    const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }
+  function currentSpec(){return CadCore.specFromState(state);}
+
+  $("dxfBtn").addEventListener("click",()=>{
+    const dxf=CadCore.toDXF(state);download((state.docName||"drawing")+".dxf",dxf,"application/dxf");
+    toast("已生成 DXF（AutoCAD/中望/LibreCAD 可打开）");
+  });
+  $("stlBtn").addEventListener("click",()=>{
+    const [stl,n]=CadCore.toSTL(state,state.docName||"CAD");download((state.docName||"part")+".stl",stl,"model/stl");
+    toast(`已生成 STL（三角面 ${n}）`);
+  });
+  $("stepBtn").addEventListener("click",()=>{
+    const adv=$("stepMode")&&$("stepMode").value==="advanced";
+    const [step,n]=adv?CadCore.toSTEPAdvanced(state,state.docName||"CAD"):CadCore.toSTEP(state,state.docName||"CAD");
+    if(!step){toast("没有可导出的 3D 实体（需勾选「出 3D」）");return;}
+    download((state.docName||"part")+".step",step,"application/step");
+    toast(adv?`已生成 STEP（advanced_brep 曲面，面 ${n}）`:`已生成 STEP（faceted_brep，面 ${n}）`);
+  });
+  $("svgBtn").addEventListener("click",()=>{
+    const svg=CadCore.toSVG(state);download((state.docName||"drawing")+".svg",svg,"image/svg+xml");
+    toast("已生成 SVG（矢量，可进 Illustrator / Inkscape）");
+  });
+  $("jsonBtn").addEventListener("click",()=>{
+    download((state.docName||"spec")+".json",JSON.stringify(currentSpec(),null,2),"application/json");
+    toast("已导出 spec JSON");
+  });
+  $("copyBtn").addEventListener("click",()=>{
+    navigator.clipboard.writeText(JSON.stringify(currentSpec(),null,2)).then(()=>toast("JSON 已复制到剪贴板"),
+      ()=>toast("复制失败，请手动导出"));
+  });
+
+  // 导入 / 编辑 JSON
+  const mask=$("modalMask"),jsonArea=$("jsonArea");
+  $("importBtn").addEventListener("click",()=>{jsonArea.value=JSON.stringify(currentSpec(),null,2);mask.classList.add("show");});
+  $("modalClose").addEventListener("click",()=>mask.classList.remove("show"));
+  $("modalLoad").addEventListener("click",()=>{
+    try{const sp=JSON.parse(jsonArea.value);loadSpec(sp);mask.classList.remove("show");toast("已载入 spec");}
+    catch(e){toast("JSON 解析失败："+e.message);}
+  });
+  $("fileInput").addEventListener("change",e=>{
+    const f=e.target.files[0];if(!f)return;const r=new FileReader();
+    r.onload=()=>{try{loadSpec(JSON.parse(r.result));toast("已导入 "+f.name);}catch(err){toast("解析失败");}};
+    r.readAsText(f);
+  });
+  function loadSpec(sp){
+    state.docName=sp.name||"未命名图纸";state.units=sp.units||"mm";state.titleBlock=!!sp.title_block;
+    state.parts=(sp.parts||[]).map(p=>{
+      const np=defaultPart(p.type||"flange");
+      Object.assign(np,{cx:p.cx,cy:p.cy,od:p.od,id:p.id,boltCircle:p.boltCircle,boltR:p.boltR,nBolts:p.nBolts,
+        module:p.module,teeth:p.teeth,holeR:p.holeR,x:p.x,y:p.y,w:p.w,h:p.h,t:p.t,
+        r:p.r,kw:p.kw,kd:p.kd,
+        s:p.s,k:p.k,l:p.l,m:p.m,D:p.D,B:p.thick,rot:p.rot||0,qty:p.qty||1,
+        holes:p.holes||[],thick:p.thick||12,
+        out2d:p.out2d!==false,out3d:p.out3d===true,autoDim:p.autoDim!==false,_name:p._name||TYPE_LABEL[p.type]||""});
+      return np;
+    });
+    selectedId=state.parts[0]?state.parts[0]._id:null;
+    $("docName").value=state.docName;$("units").value=state.units;$("titleBlock").checked=state.titleBlock;
+    render();mask.classList.remove("show");
+  }
+
+  // ---------- 顶部/工具栏 ----------
+  $("docName").addEventListener("input",e=>state.docName=e.target.value);
+  $("units").addEventListener("change",e=>{state.units=e.target.value;draw();});
+  $("titleBlock").addEventListener("change",e=>state.titleBlock=e.target.checked);
+  $("themeBtn").addEventListener("click",()=>{
+    const dark=document.body.classList.toggle("theme-dark");
+    localStorage.setItem("cad-theme",dark?"dark":"light");
+    $("themeBtn").textContent=dark?"☀️ 浅色":"🌙 暗色";
+    draw();
+  });
+  $("addBtn").addEventListener("click",()=>{
+    const type=$("addType").value||"flange";
+    const p=defaultPart(type);state.parts.push(p);selectedId=p._id;render();
+  });
+  $("demoBtn").addEventListener("click",()=>{state=demoState();selectedId=state.parts[0]._id;
+    $("docName").value=state.docName;$("units").value=state.units;render();toast("已载入示例");});
+  function renderLib(){
+    const wrap=$("libBody");let h="";
+    for(const type of ["bolt","nut","washer","bearing","pin","key"]){
+      const sizes=Object.keys(GB[type].sizes);
+      h+=`<div class="lib-cat"><div class="lib-name">${GB[type].label}</div>
+        <select class="lib-size" data-type="${type}">`+
+        sizes.map(s=>`<option value="${s}">${s}</option>`).join("")+
+        `</select><button class="btn sm primary lib-add" data-type="${type}">插入</button></div>`;
+    }
+    wrap.innerHTML=h;
+    wrap.querySelectorAll(".lib-add").forEach(b=>b.addEventListener("click",()=>{
+      const type=b.dataset.type,sel=wrap.querySelector(`.lib-size[data-type="${type}"]`);
+      const p=gbPart(type,sel.value);state.parts.push(p);selectedId=p._id;render();
+      toast("已插入 "+p._name);
+    }));
+  }
+  $("libBtn").addEventListener("click",()=>{renderLib();$("libMask").classList.add("show");});
+  $("libClose").addEventListener("click",()=>$("libMask").classList.remove("show"));
+
+  // ---------- 物料清单 BOM + 质量估算 ----------
+  function partSpec(p){
+    const t=p.type;
+    if(t==="flange")return `Ø${p.od} ID${p.id} ×${p.nBolts}`;
+    if(t==="gear")return `m${p.module} z${p.teeth}`;
+    if(t==="plate")return `${p.w}×${p.h}`;
+    if(t==="bracket")return `${p.w}×${p.h}`;
+    if(t==="shaft")return `Ø${(2*p.r).toFixed(0)} kw${p.kw}`;
+    if(t==="tube")return `Ø${p.od}/Ø${p.id}`;
+    if(t==="cone")return `R${p.r} h${p.thick}`;
+    if(t==="nut")return `s${p.s} d${p.d}`;
+    if(t==="bolt")return `M${p.d} ×${p.l}`;
+    if(t==="bearing")return `${p.d}×${p.D}×${p.thick}`;
+    if(t==="pin")return `Ø${p.d} ×${p.l}`;
+    if(t==="key")return `${p.w}×${p.h}`;
+    return "";
+  }
+  function renderBom(){
+    const mat=+$("bomMat").value;
+    let rows="",totM=0;
+    if(state.parts.length===0){$("bomBody").innerHTML='<div class="empty">还没有零件。</div>';return;}
+    state.parts.forEach((p,i)=>{
+      const qty=p.qty||1;const pr=CadCore.partVolume(p);
+      const V=pr.volume/1000;const m=V*mat*qty;totM+=m;
+      const Vt=V>0?V.toFixed(2):"无",Mt=V>0?m.toFixed(1):"无";
+      rows+=`<tr>
+        <td>${i+1}</td>
+        <td>${esc(p._name)||TYPE_LABEL[p.type]}</td>
+        <td>${TYPE_LABEL[p.type]||p.type}</td>
+        <td class="mono">${partSpec(p)}</td>
+        <td><input class="qty" data-i="${i}" type="number" min="1" value="${qty}"></td>
+        <td class="mono">${Vt}</td>
+        <td class="mono">${Mt}</td>
+        <td class="mono">${Mt}</td>
+      </tr>`;
+    });
+    $("bomBody").innerHTML=`<table class="bom-tbl">
+      <thead><tr><th>#</th><th>名称</th><th>类型</th><th>主要规格</th><th>数量</th><th>体积 cm³</th><th>单件 g</th><th>合计 g</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr class="tot"><td colspan="7">总质量（密度 ${mat} g/cm³）</td><td class="mono">${totM.toFixed(1)} g</td></tr></tfoot>
+    </table>`;
+    $("bomBody").querySelectorAll("input.qty").forEach(inp=>inp.addEventListener("input",()=>{
+      const i=+inp.dataset.i;state.parts[i].qty=Math.max(1,Math.round(+inp.value||1));renderBom();
+    }));
+  }
+  function bomCsv(){
+    const mat=+$("bomMat").value;
+    const lines=["序号,名称,类型,主要规格,数量,体积_cm3,单件质量_g,合计质量_g"];
+    let totM=0;
+    state.parts.forEach((p,i)=>{
+      const qty=p.qty||1;const pr=CadCore.partVolume(p);const V=pr.volume/1000;const m=V*mat*qty;totM+=m;
+      const nm=JSON.stringify(p._name||TYPE_LABEL[p.type]||"");
+      lines.push(`${i+1},${nm},${JSON.stringify(TYPE_LABEL[p.type]||p.type)},${JSON.stringify(partSpec(p))},${qty},${V>0?V.toFixed(2):""},${V>0?m.toFixed(1):""},${V>0?m.toFixed(1):""}`);
+    });
+    lines.push(`,,,"总质量",,,"${totM.toFixed(1)}"`);
+    return "﻿"+lines.join("\n");
+  }
+  $("bomBtn").addEventListener("click",()=>{renderBom();$("bomMask").classList.add("show");});
+  $("bomClose").addEventListener("click",()=>$("bomMask").classList.remove("show"));
+  $("bomMat").addEventListener("change",renderBom);
+  $("bomCsv").addEventListener("click",()=>{download((state.docName||"bom")+"_BOM.csv",bomCsv(),"text/csv;charset=utf-8");toast("已导出 BOM CSV");});
+  $("bomCopy").addEventListener("click",()=>{navigator.clipboard.writeText(bomCsv()).then(()=>toast("BOM CSV 已复制"),()=>toast("复制失败"));});
+
+  $("explode").addEventListener("input",e=>{state.explode=(+e.target.value)/100;draw();});
+  let explodeAnim=null;
+  $("explodePlay").addEventListener("click",()=>{
+    if(explodeAnim){cancelAnimationFrame(explodeAnim);explodeAnim=null;}
+    const slider=$("explode");let t0=null;const dur=2200;
+    function step(ts){if(t0===null)t0=ts;let p=(ts-t0)/dur;if(p>1)p=1;
+      const e=p<0.5?p*2:(1-p)*2;state.explode=e;slider.value=Math.round(e*100);draw();
+      if(p<1)explodeAnim=requestAnimationFrame(step);else explodeAnim=null;}
+    explodeAnim=requestAnimationFrame(step);
+  });
+  document.querySelectorAll(".tab").forEach(t=>t.addEventListener("click",()=>{
+    document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));
+    t.classList.add("active");activeTab=t.dataset.tab;draw();
+  }));
+  $("modalFile").addEventListener("click",()=>$("fileInput").click());
+
+  window.addEventListener("resize",draw);
+
+  // ---------- toast ----------
+  let toastTimer=null;
+  function toast(msg){const t=$("toast");t.textContent=msg;t.classList.add("show");
+    clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove("show"),1800);}
+
+  // ---------- 启动 ----------
+  (function applyTheme(){
+    const t=localStorage.getItem("cad-theme")||"light";
+    const dark=t==="dark";
+    document.body.classList.toggle("theme-dark",dark);
+    const tb=$("themeBtn");if(tb)tb.textContent=dark?"☀️ 浅色":"🌙 暗色";
+  })();
+  state=newState();selectedId=state.parts[0]._id;render();
+})();
+</script>
+</body>
+</html>
