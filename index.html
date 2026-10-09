@@ -173,7 +173,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
   border-radius:var(--r-sm);padding:7px 12px;font-size:11px;color:var(--ink-2);display:flex;gap:14px;flex-wrap:wrap;
   backdrop-filter:blur(6px);box-shadow:var(--shadow-sm)}
 .theme-dark .legend{background:rgba(28,32,38,.92);border-color:var(--line);color:var(--ink-2)}
-.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.legend i{display:inline-block;width:18px;height:8px;border-radius:2px;margin-right:5px;vertical-align:0}
 /* 光标坐标读数（右下角，CAD 习惯位置） */
 .coord{position:absolute;right:14px;bottom:14px;background:rgba(255,255,255,.92);border:1px solid var(--line);
   border-radius:var(--r-sm);padding:6px 11px;font:11.5px/1.4 var(--mono);color:var(--ink-2);
@@ -438,6 +438,48 @@ const CadCore = (function(){
   const D2R = Math.PI/180;
   const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Dim:4,View:5,Text:6,Frame:7};
   const UNITS_MAP = {mm:4,cm:5,m:6,inch:1,in:1};
+
+  // ---------- 线型体系（GB/T 4457.4 / ISO 128-2） ----------
+  // pattern 是「模型单位」下的划长序列：正数 = 划，负数 = 空，空数组 = 实线。
+  // 画布 / SVG / DXF 三处共用同一份 pattern，保证线型在屏幕与导出文件里一致。
+  // 不用 0 表示「点」：0 长划在 canvas 的 butt 线帽下什么都画不出来，
+  // 而 1mm 的短划在 CAD 里同样是标准画法（点划线中的「点」）。
+  // desc 供界面显示；dxf 是写进 DXF `3` 字段的说明文字，必须是纯 ASCII
+  // （DXF R2010 是 ANSI 格式，本文件其余部分全为 ASCII，混入中文会让严格解析器读不动）。
+  const LINE_TYPES = {
+    CONTINUOUS:{desc:"实线",    dxf:"Solid line",      pattern:[]},
+    DASHED:    {desc:"虚线",    dxf:"Dashed line",     pattern:[4,-2]},
+    CENTER:    {desc:"点划线",  dxf:"Center line",     pattern:[12,-3,1,-3]},
+    PHANTOM:   {desc:"双点划线",dxf:"Phantom line",    pattern:[16,-3,1,-3,1,-3]},
+    DOTTED:    {desc:"点线",    dxf:"Dotted line",     pattern:[1,-2]},
+  };
+  // 图层 → 线型：可见轮廓与孔实线；中心线点划线；不可见轮廓虚线；标注 / 视图 / 文字 / 图框实线。
+  const LAYER_LTYPE = {Part:"CONTINUOUS",Holes:"CONTINUOUS",Center:"CENTER",Hidden:"DASHED",
+                       Dim:"CONTINUOUS",View:"CONTINUOUS",Text:"CONTINUOUS",Frame:"CONTINUOUS"};
+  const ltOf = l => LAYER_LTYPE[l] || "CONTINUOUS";
+  const ltPattern = l => (LINE_TYPES[ltOf(l)] || LINE_TYPES.CONTINUOUS).pattern;
+  const ltTotal = pat => pat.reduce((s,v)=>s+Math.abs(v),0);
+  // 屏幕上最小可见「空档」（px）：虚线能不能被看出来，取决于空档而不是划长。
+  // 缩得太小时把整个 pattern 等比放大（划空比不变），否则 2mm 的空档在缩略视图里
+  // 不足 1px，而线宽本身就有 1.4px，虚线会糊成实线、线型信息完全丢失。
+  // 只看划长是不够的：DASHED=[4,-2] 在 scale=0.1 时划长 0.4px 空档 0.2px，
+  // 两个都不可见，必须一起放大。
+  const GAP_MIN_PX = 2.5;
+  // 返回「画布可用」的划长数组：**全部取绝对值**。
+  // 这是本文件最容易踩的坑：Canvas2D 的 setLineDash 要求所有值非负，
+  // 一旦出现负数它会「静默地什么都不做」——不报错、不回退、不回读差异，
+  // 结果就是虚线在画布上完全按实线画出来（DXF 与 SVG 却都对）。
+  // pattern 里的负号是「空档」标记，那是 DXF 49 组码的语义；
+  // 到了画布上，划与空由「奇偶位置」表达，不需要符号。
+  function dashOf(layer,scale){
+    const pat = ltPattern(layer);
+    if(!pat.length) return [];
+    let minGap = Infinity;
+    for(const v of pat) if(v<0 && -v<minGap) minGap = -v;
+    const s = +scale || 1;
+    const k = (minGap>0 && minGap<Infinity) ? Math.max(s, GAP_MIN_PX/minGap) : s;
+    return pat.map(v => +Math.abs(v*k).toFixed(3));
+  }
 
   // ---------- 2D 几何：spec -> primitives ----------
   function partToPrimitives(part){
@@ -810,7 +852,12 @@ const CadCore = (function(){
         push({outer,holes,thick:th});
       } else if(t==="bracket"){
         const x=+p.x,y=+p.y,w=+p.w,h=+p.h,thk=+(p.t||Math.min(w,h)*0.2);
-        const outer=[[x,y],[x+thk,y],[x+thk,y+h],[x,y+h],[x,y+thk],[x+w,y+thk],[x+w,y],[x,y]];
+        // L 形外轮廓必须是**简单多边形**：立板 x∈[x,x+thk] y∈[y,y+h] ∪ 底板 x∈[x,x+w] y∈[y,y+thk]。
+        // 旧写法 [[x,y],[x+thk,y],[x+thk,y+h],[x,y+h],[x,y+thk],[x+w,y+thk],[x+w,y]] 把两条
+        // 矩形分别按相反绕向走了一遍，形成自重叠图形：有向面积只有 −450 而不是 2925，
+        // 于是 3D 实体的体积是 10800 而非 35100（2D 画的是两条独立矩形，所以一直没被发现）。
+        // 正确的简单 L 轮廓按 CCW 依次经过 6 个外角点：
+        const outer=[[x,y],[x+w,y],[x+w,y+thk],[x+thk,y+thk],[x+thk,y+h],[x,y+h]];
         const holes=(p.holes||[]).map(o=>circle(+o.cx,+o.cy,+o.r,HOLE_SEG));
         push({outer,holes,thick:th});
       } else if(t==="tube"){
@@ -953,22 +1000,73 @@ const CadCore = (function(){
       poly.splice(bi+2,0,...H,H[0],P);                 // 2) 插入孔环并折返回 P
     }
     return poly;}
-  // 按角度把多边形重采样为 N 个点（用于单孔环面稳健三角化）。
-  // 采样角固定为 −π+2πk/N，因此外环与内孔一一对应；角度序列必须向两侧各延长一圈，
-  // 否则顶点角度不覆盖 −π 起点的多边形（如六边形）会外插到离谱位置，面积完全失真。
-  function resampleAngle(poly,N){
-    let cx=0,cy=0;for(const p of poly){cx+=p[0];cy+=p[1];}cx/=poly.length;cy/=poly.length;
-    const pts=poly.map(p=>({x:p[0],y:p[1],a:Math.atan2(p[1]-cy,p[0]-cx)}));
-    pts.sort((u,v)=>u.a-v.a);
-    const ext=pts.map(p=>({x:p.x,y:p.y,a:p.a-2*Math.PI}))
-      .concat(pts)
-      .concat(pts.map(p=>({x:p.x,y:p.y,a:p.a+2*Math.PI})));
-    const res=[];
-    for(let k=0;k<N;k++){const a=-Math.PI+2*Math.PI*k/N;
-      let i=0;while(i<ext.length-2&&ext[i+1].a<a)i++;
-      const A=ext[i],B=ext[i+1],t=(a-A.a)/(B.a-A.a);
-      res.push([A.x+(B.x-A.x)*t,A.y+(B.y-A.y)*t]);}
-    return res;
+  // 环的角度采样器：沿角度射线在环上取点。
+  // 与旧实现（resampleAngle：在相邻顶点之间按角度线性插值）的关键区别 ——
+  // 旧实现把采样角固定在 −π+2πk/N，而矩形/六边形这类外环的**角点角度一般不在采样角上**，
+  // 于是角点前后两个采样点会跨过角点直接连弦，把直角切成斜角（实测矩形板带 1 孔时
+  // 外环最大半径 56.94 而非 58.31，体积少 0.20%）。
+  // 这里改成「先算顶点角、再按角取点」：只要调用方把顶点角并入角度序列，
+  // 顶点就会被精确命中（t=0 返回原顶点），角点完整保留。
+  function ringVertexAngles(ring){
+    let cx=0,cy=0;for(const p of ring){cx+=p[0];cy+=p[1];}
+    cx/=ring.length;cy/=ring.length;
+    return ring.map(p=>{const a=Math.atan2(p[1]-cy,p[0]-cx);return a<0?a+2*Math.PI:a;});
+  }
+  function ringSampler(ring){
+    // 采样只关心几何，与绕向无关：先把环规范成逆时针。
+    // 孔洞环在 extrude 里被规范成 CW，若直接按顶点顺序取角度会得到递减序列，
+    // 展开成单调递增后取点顺序与环的走向相反，环带会自相交、端面面积完全错掉。
+    let signed=0;
+    for(let i=0;i<ring.length;i++){const j=(i+1)%ring.length;
+      signed+=ring[i][0]*ring[j][1]-ring[j][0]*ring[i][1];}
+    const r=signed<0?ring.slice().reverse():ring;
+    const n=r.length;
+    let cx=0,cy=0;for(const p of r){cx+=p[0];cy+=p[1];}
+    cx/=n;cy/=n;
+    const ang=[];
+    for(let i=0;i<n;i++)ang.push(Math.atan2(r[i][1]-cy,r[i][0]-cx));
+    // 展开成单调不减：环是逆时针，绕一圈正好 2π
+    for(let i=1;i<n;i++)while(ang[i]<ang[i-1]-1e-12)ang[i]+=2*Math.PI;
+    const a0=ang[0], span=2*Math.PI;
+    const at=a=>{
+      let t=a;while(t<a0-1e-12)t+=span;while(t>=a0+span-1e-12)t-=span;
+      let i=n-1;
+      for(let k=0;k<n-1;k++){if(t<=ang[k+1]+1e-12){i=k;break;}}
+      const lo=ang[i], hi=(i+1<n)?ang[i+1]:ang[0]+span;
+      const p=r[i], q=r[(i+1)%n];
+      const s=(hi-lo)>1e-12?(t-lo)/(hi-lo):0;
+      return [p[0]+(q[0]-p[0])*s, p[1]+(q[1]-p[1])*s];
+    };
+    return at;
+  }
+  // 角度环带只对「关于质心星形」的环成立：从质心出发的每条射线必须与环只交一次。
+  // 判据用「顶点角是否单调」—— 若按多边形顺序走一圈，顶点角时而增大时而减小，
+  // 说明有射线会穿过多条边（例如 L 形支架：一条水平射线会先穿过立板再穿过底板），
+  // 这时角度采样会得到自相交的假环，必须回落到桥接 + 耳切。
+  function starShaped(ring){
+    const n=ring.length;
+    if(n<3)return false;
+    let cx=0,cy=0;for(const p of ring){cx+=p[0];cy+=p[1];}
+    cx/=n;cy/=n;
+    const wrap=d=>{while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;return d;};
+    let up=0,down=0,prev=null;
+    for(let i=0;i<=n;i++){
+      const p=ring[i%n];
+      const a=Math.atan2(p[1]-cy,p[0]-cx);
+      if(prev!==null){const d=wrap(a-prev);if(d>1e-9)up++;else if(d<-1e-9)down++;}
+      prev=a;
+    }
+    return up===0||down===0;
+  }
+  // 单孔环带：角度序列 = 外环顶点角 ∪ 孔环顶点角。
+  // 两环都是多边形，多边形由顶点完全确定 —— 直边不需要再补点，
+  // 所以这个序列既保证角点精确、又保证弧段（圆/圆角）按原有顶点数细分，不额外增加三角面。
+  function ringBandAngles(outer,hole){
+    const set=new Map();
+    const push=a=>{const t=((a%(2*Math.PI))+2*Math.PI)%(2*Math.PI);set.set(Math.round(t*1e9),t);};
+    ringVertexAngles(outer).forEach(push);
+    ringVertexAngles(hole).forEach(push);
+    return [...set.values()].sort((x,y)=>x-y);
   }
   // 拉伸成实体。朝向约定（保证闭合流形、法向朝外、有向体积 = 真实体积）：
   //   外环 CCW / 孔洞环 CW；顶面 CCW(法向 +Z) / 底面反向(法向 −Z)；
@@ -989,11 +1087,15 @@ const CadCore = (function(){
         if(samePt(p,q))continue;                     // 相邻点重合：该段壁面退化，跳过
         const a=[p[0],p[1],0],b=[q[0],q[1],0],c=[q[0],q[1],thick],dd=[p[0],p[1],thick];
         tris.push([a,b,c]);tris.push([a,c,dd]);}};
-    // 单孔（环 / 管 / 螺母）：角度重采样 + 环形四边形带，网格规整、端面严格无缝隙
-    if(holes.length===1){
-      const N=Math.max(outer.length,holes[0].length,64);
-      const oR=resampleAngle(outer,N),hR=resampleAngle(holes[0],N);
-      for(let i=0;i<N;i++){const j=(i+1)%N;
+    // 单孔（环 / 管 / 螺母）：角度环带，网格规整、端面严格无缝隙、角点精确保留。
+    // 前提是外环与孔环都关于各自质心星形，否则角度射线会与环相交多次（L 形支架就是），
+    // 采样出的「环」会自相交 —— 这种情形回落到下面的桥接 + 耳切（那条路径是精确的）。
+    if(holes.length===1&&starShaped(outer)&&starShaped(holes[0])){
+      const angs=ringBandAngles(outer,holes[0]);
+      const M=angs.length;
+      const so=ringSampler(outer), sh=ringSampler(holes[0]);
+      const oR=angs.map(so), hR=angs.map(sh);
+      for(let i=0;i<M;i++){const j=(i+1)%M;
         const oi=oR[i],oj=oR[j],hi=hR[i],hj=hR[j];
         // 顶面（CCW，法向 +Z）：环扇形 oi→oj→hj→hi
         tris.push([[oi[0],oi[1],thick],[oj[0],oj[1],thick],[hj[0],hj[1],thick]]);
@@ -1260,14 +1362,32 @@ const CadCore = (function(){
     s+="0\nTEXT\n8\n"+lay+`\n10\n${t.p[0]}\n20\n${t.p[1]}\n40\n${t.h.toFixed(2)}\n1\n${t.v}\n72\n1\n11\n${t.p[0]}\n21\n${t.p[1]}\n`;
     return s;
   }
+  // DXF 的 LTYPE 表：每个线型一条记录。72 = 对齐方式（65 = 'A'，唯一合法值），
+  // 73 = 划长项个数，40 = pattern 总长，其后每项 49 = 划长（正划负空）、74 = 0（简单线型）。
+  // 不输出这张表的话，图层里的 `6 DASHED` 就是悬空引用，AutoCAD 打开会报「未定义线型」并退回实线。
+  function ltypeTableDXF(layerNames){
+    // 线型名取自「本次真正写进文件的图层」，而不是常量表 —— 否则
+    // 自定义图层（用户可能在 JSON 里写任意图层名）会引用到表里不存在的线型。
+    const names=[...new Set((layerNames&&layerNames.length?layerNames:Object.keys(DEFAULT_LAYERS)).map(ltOf))];
+    let s="0\nTABLE\n2\nLTYPE\n70\n"+names.length+"\n";
+    for(const n of names){
+      const t=LINE_TYPES[n]||LINE_TYPES.CONTINUOUS;
+      s+="0\nLTYPE\n2\n"+n+"\n70\n0\n3\n"+t.dxf+"\n72\n65\n73\n"+t.pattern.length+"\n40\n"+ltTotal(t.pattern).toFixed(2)+"\n";
+      for(const v of t.pattern)s+="49\n"+v.toFixed(2)+"\n74\n0\n";
+    }
+    return s+"0\nENDTAB\n";
+  }
   function toDXF(state){
     const prims=buildPrimitives(state);
     const layers=new Map();for(const k in DEFAULT_LAYERS)layers.set(k,DEFAULT_LAYERS[k]);
     prims.forEach(p=>{if(p.layer)layers.set(p.layer,DEFAULT_LAYERS[p.layer]||7);});
     let s="";
-    s+="0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n"+(UNITS_MAP[state.units]||4)+"\n0\nENDSEC\n";
-    s+="0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n"+layers.size+"\n";
-    for(const [name,color] of layers){s+="0\nLAYER\n70\n0\n2\n"+name+"\n62\n"+color+"\n6\nCONTINUOUS\n";}
+    // $LTSCALE=1：线型 pattern 按模型单位直接生效，与画布 / SVG 的显示一致。
+    s+="0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n"+(UNITS_MAP[state.units]||4)+"\n9\n$LTSCALE\n40\n1.0\n0\nENDSEC\n";
+    // TABLES 内的顺序是规范强制的：LTYPE 必须排在 LAYER 之前。
+    s+="0\nSECTION\n2\nTABLES\n"+ltypeTableDXF([...layers.keys()]);
+    s+="0\nTABLE\n2\nLAYER\n70\n"+layers.size+"\n";
+    for(const [name,color] of layers){s+="0\nLAYER\n70\n0\n2\n"+name+"\n62\n"+color+"\n6\n"+ltOf(name)+"\n";}
     s+="0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n";
     s+="0\nSECTION\n2\nENTITIES\n";
     for(const p of prims)s+=primToDXF(p);
@@ -1301,7 +1421,8 @@ const CadCore = (function(){
   }
 
   // ---------- 体积 / 表面积 / SVG ----------
-  const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#1f2329"};
+  // 注意必须含 Hidden：漏掉它会掉进 `||"#555"` 兜底，导出的虚线颜色和画布不一致。
+  const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#1f2329"};
   function geomBBox(prims){
     let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
     const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
@@ -1347,18 +1468,22 @@ const CadCore = (function(){
     const pad=12,W=bb.maxX-bb.minX+2*pad,H=bb.maxY-bb.minY+2*pad;
     const map=(x,y)=>[(x-bb.minX+pad).toFixed(3),(-y+bb.maxY+pad).toFixed(3)];
     const disp=v=>String(v).replace(/%%C/g,"Ø").replace(/%%D/g,"°").replace(/%%P/g,"±");
+    // SVG 的 stroke-dasharray 只接受非负值，且固定以「划」开头，
+    // 因此把 pattern 的负号（空）直接取绝对值即可： [4,-2] → "4 2"，[12,-3,1,-3] → "12 3 1 3"。
+    // SVG 用户单位就是模型单位（viewBox 未缩放），所以无需乘任何比例。
+    const dashAttr=l=>{const pat=ltPattern(l);return pat.length?` stroke-dasharray="${pat.map(v=>Math.abs(v)).join(" ")}"`:"";};
     let body="";
     prims.forEach(p=>{
-      const c=SVG_COL[p.layer]||"#555";
-      if(p.kind==="line"){const a=map(p.p1[0],p.p1[1]),b=map(p.p2[0],p.p2[1]);body+=`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${c}" stroke-width="1.4"/>`;}
-      else if(p.kind==="circle"){const a=map(p.center[0],p.center[1]);body+=`<circle cx="${a[0]}" cy="${a[1]}" r="${p.radius.toFixed(3)}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
+      const c=SVG_COL[p.layer]||"#555", da=dashAttr(p.layer);
+      if(p.kind==="line"){const a=map(p.p1[0],p.p1[1]),b=map(p.p2[0],p.p2[1]);body+=`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${c}" stroke-width="1.4"${da}/>`;}
+      else if(p.kind==="circle"){const a=map(p.center[0],p.center[1]);body+=`<circle cx="${a[0]}" cy="${a[1]}" r="${p.radius.toFixed(3)}" fill="none" stroke="${c}" stroke-width="1.4"${da}/>`;}
       else if(p.kind==="arc"){const a=map(p.center[0],p.center[1]);const large=(p.a2-p.a1)>180?1:0;
         const p1=map(p.center[0]+p.radius*Math.cos(p.a1*D2R),p.center[1]+p.radius*Math.sin(p.a1*D2R));
         const p2=map(p.center[0]+p.radius*Math.cos(p.a2*D2R),p.center[1]+p.radius*Math.sin(p.a2*D2R));
-        body+=`<path d="M ${p1[0]} ${p1[1]} A ${p.radius} ${p.radius} 0 ${large} 0 ${p2[0]} ${p2[1]}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
+        body+=`<path d="M ${p1[0]} ${p1[1]} A ${p.radius} ${p.radius} 0 ${large} 0 ${p2[0]} ${p2[1]}" fill="none" stroke="${c}" stroke-width="1.4"${da}/>`;}
       else if(p.kind==="polyline"){const pts=p.points.map(pt=>map(pt[0],pt[1]).join(",")).join(" ");
-        body+=p.closed?`<polygon points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"/>`
-                       :`<polyline points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
+        body+=p.closed?`<polygon points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"${da}/>`
+                       :`<polyline points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"${da}/>`;}
       else if(p.kind==="text"){const a=map(p.p[0],p.p[1]);const anc=p.align==="start"?"start":p.align==="end"?"end":"middle";body+=`<text x="${a[0]}" y="${a[1]}" font-size="12" fill="${c}" text-anchor="${anc}" dominant-baseline="middle">${disp(p.value)}</text>`;}
       else if(p.kind==="dim"){const g=dimGeom(p);
         for(const [a,b] of g.lines){const A=map(a[0],a[1]),B=map(b[0],b[1]);
@@ -1605,7 +1730,8 @@ const CadCore = (function(){
     return [s,faceIds.length];
   }
 
-  return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP,threeViews,meshEdges,projEdges,toGCode,dimGeom,gcodeSegs,chainSegs,autoDims,mirrorPrims,partToPrimitives,viewInfo:_viewInfo};
+  return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP,threeViews,meshEdges,projEdges,toGCode,dimGeom,gcodeSegs,chainSegs,autoDims,mirrorPrims,partToPrimitives,viewInfo:_viewInfo,ringSampler,ringBandAngles,
+    LINE_TYPES,LAYER_LTYPE,ltOf,ltPattern,dashOf,ltypeTableDXF};
 })();
 
 /* =========================================================================
@@ -1919,6 +2045,20 @@ const CadCore = (function(){
   // 图例即图层开关：点击隐藏 / 显示该图层（Part / Holes / Center / Dim / Frame …）
   const LAYER_ORDER=["Part","Holes","Center","Hidden","Dim","View","Text","Frame"];
   const LAYER_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#5b6472"};
+  // 图例色块按线型画：实线 = 实心块，虚线 / 点划线 = 用 repeating-linear-gradient
+  // 复刻同一个划空比例。不做这一步的话，Hidden 与 Part 的图例长得一模一样，
+  // 用户看不出「这两个图层线型不同」。
+  function swatch(k,col){
+    const pat=CadCore.ltPattern(k);
+    if(!pat.length)return `<i style="background:${col}"></i>`;
+    const abs=pat.map(Math.abs),total=abs.reduce((a,b)=>a+b,0);
+    let acc=0,stops=[];
+    for(let i=0;i<abs.length;i++){
+      const from=acc/total*100;acc+=abs[i];
+      stops.push(`${i%2===0?col:"transparent"} ${from.toFixed(1)}% ${(acc/total*100).toFixed(1)}%`);
+    }
+    return `<i style="background:repeating-linear-gradient(90deg,${stops.join(",")})"></i>`;
+  }
   function updateLayerUI(COL,prims){
     if(!legend)return;
     const hid=state.hidden||{};
@@ -1928,9 +2068,10 @@ const CadCore = (function(){
     if(state.titleBlock)seen.add("Frame");
     // 已隐藏的图层仍保留在列表里（划线），否则关掉后就再也点不回来
     const order=LAYER_ORDER.filter(k=>seen.has(k)||hid[k]);
-    legend.innerHTML=order.length?order.map(k=>
-      `<span data-layer="${k}" class="${hid[k]?"off":""}" title="点击${hid[k]?"显示":"隐藏"} ${k} 图层"><i style="background:${cols[k]||"#888"}"></i>${k}</span>`
-    ).join(""):`<span style="color:var(--ink-2)">无图元</span>`;
+    legend.innerHTML=order.length?order.map(k=>{
+      const lt=CadCore.LINE_TYPES[CadCore.ltOf(k)];
+      return `<span data-layer="${k}" class="${hid[k]?"off":""}" title="点击${hid[k]?"显示":"隐藏"} ${k} 图层 · 线型：${lt.desc}">${swatch(k,cols[k]||"#888")}${k}</span>`;
+    }).join(""):`<span style="color:var(--ink-2)">无图元</span>`;
     legend.querySelectorAll("[data-layer]").forEach(el=>{
       el.addEventListener("click",()=>{
         const k=el.dataset.layer;
@@ -2100,8 +2241,13 @@ const CadCore = (function(){
     const colOf=l=>COL[l]||"#555";
     ctx.lineWidth=1.4;ctx.font="12px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";
     const disp=v=>String(v).replace(/%%C/g,"⌀").replace(/%%D/g,"°").replace(/%%P/g,"±");
+    // 每帧按图层缓存一次 setLineDash 数组：图元动辄上千条，
+    // 逐条现算会产生上千个临时数组，而同一图层的结果完全相同。
+    const dashCache=new Map();
+    const dashFor=l=>{let d=dashCache.get(l);if(d===undefined){d=CadCore.dashOf(l,scale);dashCache.set(l,d);}return d;};
     prims.forEach(p=>{
       ctx.strokeStyle=colOf(p.layer);ctx.fillStyle=colOf(p.layer);
+      ctx.setLineDash(dashFor(p.layer));
       if(p.kind==="line"){const a=tf(...p.p1),b=tf(...p.p2);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
       else if(p.kind==="circle"){const c=tf(...p.center);ctx.beginPath();ctx.arc(c[0],c[1],p.radius*scale,0,7);ctx.stroke();}
       else if(p.kind==="arc"){const c=tf(...p.center);
@@ -2117,6 +2263,8 @@ const CadCore = (function(){
         const g=CadCore.dimGeom(p);
         ctx.strokeStyle=colOf("Dim");
         ctx.lineWidth=1;
+        // 标注永远实线：即便某条 dim 图元被挂到了别的图层上也不能变虚。
+        ctx.setLineDash([]);
         ctx.beginPath();
         for(const [a,b] of g.lines){const A=tf(a[0],a[1]),B=tf(b[0],b[1]);ctx.moveTo(A[0],A[1]);ctx.lineTo(B[0],B[1]);}
         ctx.stroke();
@@ -2129,6 +2277,7 @@ const CadCore = (function(){
         ctx.lineWidth=1.4;
       }
     });
+    ctx.setLineDash([]); // 收尾复位：后面的捕捉标记 / 框选矩形必须是实线
     // 对象捕捉标记：命中的目标点用橙色圆圈 + 十字标出
     if(move&&move.snapPt){
       const S=tf(move.snapPt[0],move.snapPt[1]);
