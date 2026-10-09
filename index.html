@@ -144,6 +144,9 @@ aside{width:330px;min-width:300px;background:var(--panel);border-right:1px solid
 .hole-row{display:grid;grid-template-columns:1fr 1fr 1fr 28px;gap:6px;margin-bottom:6px}
 .hole-row input{padding:5px 6px;font-size:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel);color:var(--ink)}
 .empty{padding:28px 16px;color:var(--muted);text-align:center;font-size:13px;line-height:1.6}
+.multi-note{margin:0 0 10px;padding:7px 10px;border-radius:6px;font-size:12px;line-height:1.5;
+  background:var(--accent-weak);border:1px solid var(--accent-line);color:var(--ink-2)}
+.multi-note b{color:var(--accent);font-weight:600}
 
 /* ===================== Preview ===================== */
 section.preview{flex:1;display:flex;flex-direction:column;min-width:0}
@@ -288,6 +291,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
         <option value="bolt">螺栓</option>
         <option value="bearing">轴承</option>
         <option value="pin">圆锥销</option>
+        <option value="dim">标注（手动）</option>
       </select>
       <button class="btn sm primary" id="addBtn">+ 添加</button>
     </div>
@@ -309,6 +313,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <span class="view-hint" id="viewHint">滚轮缩放 · 拖拽平移</span>
       <label class="switch" title="拖动零件时吸附到栅格（按住 Shift 临时关闭全部吸附）"><input type="checkbox" id="snapChk" checked><span>栅格</span></label>
       <label class="switch" title="对象捕捉：吸附到其他零件的端点 / 中点 / 圆心 / 象限点，优先于栅格"><input type="checkbox" id="osnapChk" checked><span>捕捉</span></label>
+      <label class="switch" title="框选：拖空白处拉橡皮筋。从左往右 = 窗选（完全框住才选中）；从右往左 = 交叉选（碰到就选中）。打开后按住 Shift 拖空白仍可平移视图。多选也可用 Ctrl/⌘ + 点击零件逐个增删"><input type="checkbox" id="boxChk"><span>框选</span></label>
       <select id="viewSel" title="自动投影视图：由 3D 模型生成主/俯/左视图与等轴测，含消隐轮廓"
         style="padding:3px 6px;font-size:12px;border-radius:6px;border:1px solid var(--bd,#d0d5dd);background:var(--bg2,#fff)">
         <option value="none">无投影</option>
@@ -570,6 +575,31 @@ const CadCore = (function(){
       const cx=+part.cx,cy=+part.cy,d=+part.d,l=+part.l,r1=d/2,r2=r1+l/50;
       prims.push({kind:"polyline",points:[[cx-l/2,cy-r1],[cx+l/2,cy-r2],[cx+l/2,cy+r2],[cx-l/2,cy+r1],[cx-l/2,cy-r1]],closed:true,layer});
       prims.push({kind:"line",p1:[cx-l/2-6,cy],p2:[cx+l/2+6,cy],layer:"Center"});
+    } else if(t==="dim"){
+      // 手动标注：以「零件」的身份存在，于是自动获得选择 / 多选 / 拖动 / 方向键微调 /
+      // 撤销重做 / DXF / SVG / 图层开关，无需为它单开一套数据通道。
+      // 它不出 3D（out3d 恒为 false），也不进 BOM（renderBom 里显式跳过）。
+      // text 为空串时必须传 undefined —— dimGeom 判的是 `p.text!=null`，
+      // 传 "" 会让它认为「用户就是要显示空字符串」，标注文字整个消失。
+      const cx=+part.cx||0, cy=+part.cy||0;
+      const txt=(part.text===""||part.text==null)?undefined:String(part.text);
+      const st=part.style||"linear";
+      if(st==="radius"||st==="diameter"){
+        prims.push({kind:"dim",style:st,c:[cx,cy],r:Math.abs(+part.r)||1,
+          a:+part.dir||0,text:txt,layer:"Dim"});
+      } else if(st==="angle"){
+        prims.push({kind:"dim",style:"angle",v:[cx,cy],a1:+part.a1||0,a2:+part.a2||0,
+          r:Math.max(Math.abs(+part.ar)||1,1e-6),text:txt,layer:"Dim"});
+      } else {
+        // 线性：p1 锚在 (cx,cy)，尺寸线沿 ang 方向长 len，整条尺寸线再沿法向偏置 off。
+        // dimGeom 用 `off = (meas − p1)·perp` 反推偏置，所以 meas 取 p1 + perp*off。
+        const len=+part.len||0, ang=(+part.ang||0)*D2R;
+        const d=[Math.cos(ang),Math.sin(ang)], perp=[-Math.sin(ang),Math.cos(ang)];
+        const p1=[cx,cy], p2=[cx+d[0]*len,cy+d[1]*len];
+        const off=+part.off||0;
+        prims.push({kind:"dim",style:"linear",p1,p2,angle:+part.ang||0,
+          meas:[cx+perp[0]*off,cy+perp[1]*off],text:txt,layer:"Dim"});
+      }
     }
     return prims;
   }
@@ -1818,13 +1848,15 @@ const CadCore = (function(){
  * UI 层
  * ========================================================================= */
 (function(){
-  const TYPE_LABEL={flange:"法兰",gear:"齿轮",plate:"带孔板",bracket:"支架",shaft:"轴",tube:"管",cone:"圆锥",nut:"螺母",bolt:"螺栓",bearing:"轴承",pin:"圆锥销"};
+  const TYPE_LABEL={flange:"法兰",gear:"齿轮",plate:"带孔板",bracket:"支架",shaft:"轴",tube:"管",cone:"圆锥",nut:"螺母",bolt:"螺栓",bearing:"轴承",pin:"圆锥销",dim:"标注"};
   // 这些类型的 3D 厚度取自 thick；nut 用 m、bolt 用 k/l、pin 用 l，故不出 thick 输入框
   const THICK_TYPES={flange:1,gear:1,plate:1,bracket:1,tube:1,shaft:1,cone:1,bearing:1};
   // 单位换算：以 mm 为基准
   const UNIT_MM={mm:1,cm:10,m:1000,inch:25.4,in:25.4};
+  // 长度量（会随单位切换换算）。角度量（ang / dir / a1 / a2）刻意不在其中 ——
+  // 把 90° 乘 25.4 会把角度标成 2286°。
   const DIM_KEYS=["cx","cy","x","y","w","h","od","id","boltCircle","boltR","module","holeR",
-                  "r","kw","kd","s","d","D","B","l","m","t","thick","filletR"];
+                  "r","kw","kd","s","d","D","B","l","m","t","thick","filletR","len","off","ar"];
   // 材料库（密度 g/cm³）；零件未指定时用 BOM 的默认材料
   const MATERIALS=[{n:"钢",d:7.85},{n:"不锈钢",d:7.93},{n:"铝合金",d:2.70},{n:"黄铜",d:8.50},
                    {n:"紫铜",d:8.96},{n:"钛合金",d:4.51},{n:"尼龙",d:1.15},{n:"聚四氟乙烯",d:2.20}];
@@ -1872,7 +1904,32 @@ const CadCore = (function(){
     return base;
   }
   const UID=()=>Math.random().toString(36).slice(2,8);
-  let state, selectedId=null, activeTab="2d";
+  let state, activeTab="2d";
+  // ---------- 选择集（支持多选） ----------
+  // selIds 是有序数组，最后一项是「主选中项」：右侧参数表单、列表高亮的主项都用它。
+  // 之前的 selectedId 是单值，只能选一个零件；多选要能整体拖动 / 删除 / 微调。
+  let selIds=[];
+  let selAnchor=null;                        // Shift 范围选择的锚点（列表里的起点）
+  const isSel=id=>selIds.indexOf(id)>=0;
+  // 主选中项：数组末位。若已被删除则回退到最后一个仍存在的 id。
+  function primarySel(){
+    for(let i=selIds.length-1;i>=0;i--){
+      const p=state&&state.parts.find(q=>q._id===selIds[i]);
+      if(p)return p;
+    }
+    return null;
+  }
+  function selectedParts(){
+    if(!state)return [];
+    return state.parts.filter(p=>isSel(p._id));
+  }
+  // 统一的选择入口：过滤掉已不存在的 id，并按 state.parts 的顺序归一化，
+  // 避免「先选后删」留下幽灵 id 让拖动去操作不存在的零件。
+  function setSel(ids){
+    const set=new Set(ids||[]);
+    selIds=(state?state.parts:[]).filter(p=>set.has(p._id)).map(p=>p._id);
+  }
+  function selCount(){return selIds.length;}
 
   function defaultPart(type){
     const base={_id:UID(),type,_name:TYPE_LABEL[type],out2d:true,out3d:false,autoDim:true,thick:12,rot:0,qty:1,mat:""};
@@ -1887,6 +1944,11 @@ const CadCore = (function(){
     if(type==="bolt")return {...base,cx:0,cy:0,s:10,k:6.4,d:6,l:35,out3d:false};
     if(type==="bearing")return {...base,cx:0,cy:0,d:10,D:26,B:8,out3d:true,thick:8};
     if(type==="pin")return {...base,cx:0,cy:0,d:6,l:50,out3d:true,autoDim:true};
+    // 手动标注：默认放在原点下方，避开默认法兰（OD120 → 半径 60）。
+    // style 决定用哪几组字段；未被当前 style 用到的字段留着不删，
+    // 这样在样式之间来回切换不会把已填好的数值丢掉。
+    if(type==="dim")return {...base,style:"linear",cx:-50,cy:-95,len:100,ang:0,off:-18,
+      r:25,dir:45,a1:0,a2:90,ar:30,text:"",out3d:false,autoDim:false};
     return base;
   }
   function demoState(){
@@ -1910,7 +1972,8 @@ const CadCore = (function(){
   const $=id=>document.getElementById(id);
   const partList=$("partList"), partForm=$("partForm"), cv=$("cv"), wrap=$("canvasWrap"),
         legend=$("legend"), statHint=$("statHint"), viewHint=$("viewHint"),
-        coordHint=$("coordHint"), undoBtn=$("undoBtn"), redoBtn=$("redoBtn"), snapChk=$("snapChk");
+        coordHint=$("coordHint"), undoBtn=$("undoBtn"), redoBtn=$("redoBtn"), snapChk=$("snapChk"),
+        boxChk=$("boxChk");
   // HTML 转义：用户录入文本（如零件名）进 innerHTML 前必须转义，防 DOM XSS
   const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 
@@ -1922,7 +1985,7 @@ const CadCore = (function(){
     }
     state.parts.forEach((p,i)=>{
       const el=document.createElement("div");
-      el.className="part-item"+(p._id===selectedId?" active":"");
+      el.className="part-item"+(isSel(p._id)?" active":"");
       const tags=[p.out2d!==false?"2D":"",p.out3d===true?"3D":""].filter(Boolean).join("·");
       el.innerHTML=`<span class="pbadge">${(TYPE_LABEL[p.type]||'?')[0]}</span>
         <span class="pmeta">
@@ -1938,12 +2001,23 @@ const CadCore = (function(){
       el.addEventListener("click",e=>{
         if(e.target.dataset.act){e.stopPropagation();
           const a=e.target.dataset.act;
-          if(a==="del"){state.parts.splice(i,1);if(selectedId===p._id)selectedId=null;}
+          if(a==="del"){state.parts.splice(i,1);setSel(selIds);}
           if(a==="up"&&i>0){[state.parts[i-1],state.parts[i]]=[state.parts[i],state.parts[i-1]];}
           if(a==="down"&&i<state.parts.length-1){[state.parts[i+1],state.parts[i]]=[state.parts[i],state.parts[i+1]];}
           if(a==="clone"){clonePart(i);}
           commit();render();return;}
-        selectedId=p._id;render();
+        // Ctrl/Cmd 点击 = 增删单个；Shift 点击 = 从锚点连选一段；普通点击 = 单选
+        if(e.ctrlKey||e.metaKey){
+          const next=isSel(p._id)?selIds.filter(x=>x!==p._id):selIds.concat(p._id);
+          setSel(next);selAnchor=p._id;
+        }else if(e.shiftKey&&selAnchor){
+          const a=state.parts.findIndex(q=>q._id===selAnchor), b=i;
+          if(a>=0)setSel(state.parts.slice(Math.min(a,b),Math.max(a,b)+1).map(q=>q._id));
+          else setSel([p._id]);
+        }else{
+          setSel([p._id]);selAnchor=p._id;
+        }
+        render();
       });
       partList.appendChild(el);
     });
@@ -1952,8 +2026,17 @@ const CadCore = (function(){
   }
 
   function renderForm(){
-    const p=state.parts.find(x=>x._id===selectedId);
-    if(!p){partForm.innerHTML='<div class="empty">选择一个零件以编辑参数，或添加新零件。</div>';return;}
+    const p=primarySel();
+    if(!p){
+      partForm.innerHTML=selCount()
+        ? '<div class="empty">选中的零件已不存在。</div>'
+        : '<div class="empty">选择一个零件以编辑参数，或添加新零件。</div>';
+      return;
+    }
+    // 多选时在表单顶部提示总数：参数表单只编辑主选中项，避免「改了谁」不清楚
+    const multi=selCount()>1
+      ? `<div class="multi-note">已选中 <b>${selCount()}</b> 个零件 · 下方参数只作用于「${esc(p._name)||TYPE_LABEL[p.type]}」，拖动 / 方向键 / 删除作用于全部</div>`
+      : "";
     let rows="";
     const num=(label,key,val)=>`<div class="row"><label>${label}</label><input type="number" data-k="${key}" value="${val}"></div>`;
     const sel=(label,key,val,opts)=>`<div class="row"><label>${label}</label><select data-k="${key}">`+
@@ -1987,21 +2070,49 @@ const CadCore = (function(){
       rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("底半径 R","r",p.r);
     } else if(p.type==="pin"){
       rows+=num("轴线 X","cx",p.cx)+num("轴线 Y","cy",p.cy)+num("小端径 d","d",p.d)+num("长度 l","l",p.l);
+    } else if(p.type==="dim"){
+      // 手动标注：样式决定几何字段的组合，只显示当前样式用得到的输入框。
+      const st=p.style||"linear";
+      rows+=sel("样式","style",st,[{v:"linear",t:"线性"},{v:"radius",t:"半径 R"},
+                                   {v:"diameter",t:"直径 Ø"},{v:"angle",t:"角度 °"}]);
+      rows+=num("定位 X","cx",p.cx)+num("定位 Y","cy",p.cy);
+      if(st==="linear"){
+        rows+=num("尺寸长 len","len",p.len)+num("方向角 °","ang",p.ang)+num("尺寸线偏置","off",p.off);
+      } else if(st==="radius"||st==="diameter"){
+        rows+=num("半径 R","r",p.r)+num("引出角 °","dir",p.dir);
+      } else {
+        rows+=num("起始角 °","a1",p.a1)+num("终止角 °","a2",p.a2)+num("弧半径","ar",p.ar);
+      }
+      rows+=`<div class="row"><label>标注文字</label>
+        <input type="text" data-k="text" value="${esc(p.text||"")}" placeholder="留空 = 按实测自动计算"></div>`;
     }
+    // 手动标注没有实体：不显示「出 3D / 自动标注 / 数量 / 材料」这些对它无意义的字段，
+    // 否则用户会以为勾了就有用。只留「出 2D」（= 显示开关）与旋转 / 镜像。
+    const isDim=p.type==="dim";
+    const checks=isDim
+      ? `<div class="checks">
+        <label class="check"><input type="checkbox" data-k="out2d" ${p.out2d!==false?"checked":""}> 显示标注</label>
+      </div>`
+      : `<div class="checks">
+        <label class="check"><input type="checkbox" data-k="out2d" ${p.out2d!==false?"checked":""}> 出 2D</label>
+        <label class="check"><input type="checkbox" data-k="out3d" ${p.out3d===true?"checked":""}> 出 3D</label>
+        <label class="check"><input type="checkbox" data-k="autoDim" ${p.autoDim?"checked":""}> 自动标注</label>
+      </div>`;
+    const tail=isDim
+      ? `${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}
+         ${sel("镜像","mirror",p.mirror||"",[{v:"",t:"不镜像"},{v:"x",t:"左右翻转 X"},{v:"y",t:"上下翻转 Y"}])}`
+      : `${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}${num("数量","qty",p.qty||1)}
+         ${sel("镜像","mirror",p.mirror||"",[{v:"",t:"不镜像"},{v:"x",t:"左右翻转 X"},{v:"y",t:"上下翻转 Y"}])}
+         ${sel("材料","mat",p.mat||"",MAT_OPTS)}`;
     partForm.innerHTML=`
+      ${multi}
       <h3>✎ ${TYPE_LABEL[p.type]} 参数
         <span class="spacer" style="flex:1"></span>
         <input type="text" data-k="_name" value="${esc(p._name)}" placeholder="零件名" style="width:120px;padding:3px 8px;font-size:12px">
       </h3>
-      <div class="checks">
-        <label class="check"><input type="checkbox" data-k="out2d" ${p.out2d!==false?"checked":""}> 出 2D</label>
-        <label class="check"><input type="checkbox" data-k="out3d" ${p.out3d===true?"checked":""}> 出 3D</label>
-        <label class="check"><input type="checkbox" data-k="autoDim" ${p.autoDim?"checked":""}> 自动标注</label>
-      </div>
-      ${(p.out3d===true&&THICK_TYPES[p.type])?(p.type==="cone"?num("高度 h","thick",p.thick):p.type==="bearing"?num("宽度 B","thick",p.thick):num("厚度 thick","thick",p.thick)):""}
-      ${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}${num("数量","qty",p.qty||1)}
-      ${sel("镜像","mirror",p.mirror||"",[{v:"",t:"不镜像"},{v:"x",t:"左右翻转 X"},{v:"y",t:"上下翻转 Y"}])}
-      ${sel("材料","mat",p.mat||"",MAT_OPTS)}
+      ${checks}
+      ${(!isDim&&p.out3d===true&&THICK_TYPES[p.type])?(p.type==="cone"?num("高度 h","thick",p.thick):p.type==="bearing"?num("宽度 B","thick",p.thick):num("厚度 thick","thick",p.thick)):""}
+      ${tail}
     `;
     partForm.querySelectorAll("input,select").forEach(inp=>{
       const ev=inp.tagName==="SELECT"?"change":"input";
@@ -2011,12 +2122,15 @@ const CadCore = (function(){
         if(inp.type==="checkbox"){p[k]=inp.checked;commit();renderForm();draw();renderListTags();return;}
         else if(k==="_name"){p._name=inp.value;}
         else if(k==="mat"){p.mat=inp.value;}
+        else if(k==="text"){p.text=inp.value;}          // 手动标注的自定义文字（空 = 自动）
         else if(k==="qty"){p[k]=Math.max(1,Math.round(+inp.value||1));}
         else if(inp.tagName==="SELECT"){
           // 下拉框可以承载字符串枚举（如 mirror 的 ""/x/y）。这里不能一律 Number()：
           // Number("x") 是 NaN，会把 mirror 写成 NaN 从而永远匹配不上 "x"/"y"。
           const v=inp.value;
           p[k]=(v!==""&&isFinite(v))?Number(v):v;
+          // 标注样式一变，下面该显示哪几组几何字段就变了，必须重建表单
+          if(k==="style"){commit();renderForm();draw();renderListTags();return;}
         }
         else {
           const v=inp.value===""?0:Number(inp.value);
@@ -2319,21 +2433,28 @@ const CadCore = (function(){
     const COL=dark?{Part:"#e6e8eb",Holes:"#ff6b6e",Center:"#ffd43b",Hidden:"#69db7c",Dim:"#2dd4bf",View:"#60a5fa",Text:"#e879f9",Frame:"#c7ccd4"}:
                    {Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#5b6472"};
     const colOf=l=>COL[l]||"#555";
+    // 选中高亮色：浅色主题用橙（在灰黑图线上最跳），深色主题用亮橙黄。
+    // 刻意不用蓝色 —— Part 图层之外的 View/中心线本身就偏蓝/黄，容易看混。
+    const SEL_COL=dark?"#ffc078":"#e8590c";
     ctx.lineWidth=1.4;ctx.font="12px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";
     const disp=v=>String(v).replace(/%%C/g,"⌀").replace(/%%D/g,"°").replace(/%%P/g,"±");
     // 每帧按图层缓存一次 setLineDash 数组：图元动辄上千条，
     // 逐条现算会产生上千个临时数组，而同一图层的结果完全相同。
     const dashCache=new Map();
     const dashFor=l=>{let d=dashCache.get(l);if(d===undefined){d=CadCore.dashOf(l,scale);dashCache.set(l,d);}return d;};
-    prims.forEach(p=>{
-      ctx.strokeStyle=colOf(p.layer);ctx.fillStyle=colOf(p.layer);
-      ctx.setLineDash(dashFor(p.layer));
+    // 单个图元的绘制。抽成函数是为了让「选中高亮」能用同一套绘制逻辑再描一遍，
+    // 否则两种颜色各写一份 switch，迟早会出现「高亮时圆弧画错 / 标注不跟随」这类偏差。
+    // sel=true 时用强调色且强制实线（高亮必须比原线型更醒目）。
+    const drawPrim=(p,sel)=>{
+      const c=sel?SEL_COL:colOf(p.layer);
+      ctx.strokeStyle=c;ctx.fillStyle=c;
+      ctx.setLineDash(sel?[]:dashFor(p.layer));
       if(p.kind==="line"){const a=tf(...p.p1),b=tf(...p.p2);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
-      else if(p.kind==="circle"){const c=tf(...p.center);ctx.beginPath();ctx.arc(c[0],c[1],p.radius*scale,0,7);ctx.stroke();}
-      else if(p.kind==="arc"){const c=tf(...p.center);
+      else if(p.kind==="circle"){const c2=tf(...p.center);ctx.beginPath();ctx.arc(c2[0],c2[1],p.radius*scale,0,7);ctx.stroke();}
+      else if(p.kind==="arc"){const c2=tf(...p.center);
         // 模型角 θ（y 向上）映射到画布角 φ = −θ（画布 y 向下）。模型 CCW 弧
         // 在屏幕上表现为角度递减，因此起止角取负号且 anticlockwise=true。
-        ctx.beginPath();ctx.arc(c[0],c[1],p.radius*scale,-p.a1*D2R,-p.a2*D2R,true);ctx.stroke();}
+        ctx.beginPath();ctx.arc(c2[0],c2[1],p.radius*scale,-p.a1*D2R,-p.a2*D2R,true);ctx.stroke();}
       else if(p.kind==="polyline"){ctx.beginPath();p.points.forEach((pt,i)=>{const q=tf(...pt);i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});if(p.closed)ctx.closePath();ctx.stroke();}
       else if(p.kind==="point"){const a=tf(...p.p);ctx.fillRect(a[0]-2,a[1]-2,4,4);}
       else if(p.kind==="text"){const a=tf(...p.p);
@@ -2341,14 +2462,14 @@ const CadCore = (function(){
         ctx.fillText(disp(p.value),a[0],a[1]);ctx.textAlign="center";}
       else if(p.kind==="dim"){
         const g=CadCore.dimGeom(p);
-        ctx.strokeStyle=colOf("Dim");
+        ctx.strokeStyle=sel?SEL_COL:colOf("Dim");
         ctx.lineWidth=1;
         // 标注永远实线：即便某条 dim 图元被挂到了别的图层上也不能变虚。
         ctx.setLineDash([]);
         ctx.beginPath();
         for(const [a,b] of g.lines){const A=tf(a[0],a[1]),B=tf(b[0],b[1]);ctx.moveTo(A[0],A[1]);ctx.lineTo(B[0],B[1]);}
         ctx.stroke();
-        ctx.fillStyle=colOf("Dim");
+        ctx.fillStyle=sel?SEL_COL:colOf("Dim");
         const T=tf(g.text.p[0],g.text.p[1]);
         ctx.save();ctx.translate(T[0],T[1]);
         if(g.text.rot)ctx.rotate(-g.text.rot*D2R);
@@ -2356,7 +2477,16 @@ const CadCore = (function(){
         ctx.restore();
         ctx.lineWidth=1.4;
       }
-    });
+    };
+    prims.forEach(p=>drawPrim(p,false));
+    // 选中高亮：把选中零件的图元用强调色再描一遍。
+    // 多选 / 框选之后画布上必须能一眼看出「选中了哪几个」，否则框选等于盲操作。
+    // 2D 图元数量在几十到几百量级，多一遍 stroke 的开销可以忽略。
+    if(selIds.length){
+      ctx.lineWidth=2.6;ctx.globalAlpha=0.85;
+      prims.forEach(p=>{if(p._pid&&isSel(p._pid))drawPrim(p,true);});
+      ctx.globalAlpha=1;ctx.lineWidth=1.4;
+    }
     ctx.setLineDash([]); // 收尾复位：后面的捕捉标记 / 框选矩形必须是实线
     // 对象捕捉标记：命中的目标点用橙色圆圈 + 十字标出
     if(move&&move.snapPt){
@@ -2368,6 +2498,24 @@ const CadCore = (function(){
       ctx.moveTo(S[0],S[1]-9);ctx.lineTo(S[0],S[1]+9);
       ctx.stroke();
       ctx.lineWidth=1.4;
+    }
+    // 框选橡皮筋：左→右 = 窗选（蓝实线，完全框住才选中），
+    // 右→左 = 交叉选（绿虚线，碰到就选中）。用模型坐标换算，
+    // 缩放 / 平移之后选框依然紧贴几何，不会出现「框住的和选中的不一致」。
+    if(boxSel){
+      const A=tf(boxSel.a[0],boxSel.a[1]), B=tf(boxSel.b[0],boxSel.b[1]);
+      const x0=Math.min(A[0],B[0]), y0=Math.min(A[1],B[1]);
+      const bw=Math.abs(B[0]-A[0]), bh=Math.abs(B[1]-A[1]);
+      const crossing=boxSel.b[0]<boxSel.a[0];
+      ctx.save();
+      ctx.fillStyle=crossing?"rgba(47,158,68,0.10)":"rgba(37,99,235,0.10)";
+      ctx.strokeStyle=crossing?"#2f9e44":"#2563eb";
+      ctx.lineWidth=1;
+      ctx.setLineDash(crossing?[6,4]:[]);
+      ctx.fillRect(x0,y0,bw,bh);
+      ctx.strokeRect(x0,y0,bw,bh);
+      ctx.restore();
+      ctx.setLineDash([]);ctx.lineWidth=1.4;
     }
     updateLayerUI(COL,prims);
     statHint.textContent=`零件 ${state.parts.length} · 图元 ${prims.length}`;
@@ -2530,7 +2678,7 @@ const CadCore = (function(){
       if(!(np.qty>=1))np.qty=1;
       return np;
     });
-    selectedId=state.parts[0]?state.parts[0]._id:null;
+    setSel(state.parts[0]?[state.parts[0]._id]:[]);
     syncHeader();
     render();mask.classList.remove("show");
     commit();
@@ -2568,7 +2716,8 @@ const CadCore = (function(){
     state.explode=o.explode;state.parts=o.parts;
     state.tb=o.tb||defaultTb();state.hidden=o.hidden||{};
     state.views=!!o.views;state.iso=!!o.iso;
-    if(!state.parts.some(p=>p._id===selectedId))selectedId=state.parts[0]?state.parts[0]._id:null;
+    setSel(selIds);                        // 过滤掉撤销后已不存在的 id
+    if(!selIds.length&&state.parts[0])setSel([state.parts[0]._id]);
     syncHeader();render();updateUndoUI();
   }
   function undo(){
@@ -2588,14 +2737,50 @@ const CadCore = (function(){
     c._name=(p._name||TYPE_LABEL[p.type])+" 副本";
     if(c.type==="plate"||c.type==="bracket"){c.x=(+c.x||0)+20;c.y=(+c.y||0)+20;}
     else{c.cx=(+c.cx||0)+20;c.cy=(+c.cy||0)+20;}
-    state.parts.splice(idx+1,0,c);selectedId=c._id;
+    state.parts.splice(idx+1,0,c);setSel([c._id]);
     return c;
   }
-  function selectedIndex(){return state.parts.findIndex(p=>p._id===selectedId);}
+  function selectedIndex(){const p=primarySel();return p?state.parts.findIndex(q=>q._id===p._id):-1;}
+  // 删除作用于整个选择集。用 Set 一次过滤，避免逐个 splice 时下标错位。
   function deleteSelected(){
-    const i=selectedIndex();if(i<0){toast("先选中一个零件");return;}
-    state.parts.splice(i,1);selectedId=state.parts[0]?state.parts[0]._id:null;
-    commit();render();toast("已删除零件");
+    if(!selIds.length){toast("先选中一个零件");return;}
+    const n=selIds.length;
+    const drop=new Set(selIds);
+    state.parts=state.parts.filter(p=>!drop.has(p._id));
+    setSel(state.parts[0]?[state.parts[0]._id]:[]);
+    commit();render();toast(n>1?`已删除 ${n} 个零件`:"已删除零件");
+  }
+  // ---------- 方向键微调 ----------
+  // 步长取「当前单位的整数级基准」：mm=1、inch=0.05、m=0.001（都约等于 1 mm 量级）。
+  // Shift 放大 10 倍、Alt 缩小 10 倍。微调刻意不走吸附 —— 需要吸附时用鼠标拖。
+  function nudgeBase(){
+    const u=state.units;
+    return (u==="inch"||u==="in")?0.05:(u==="m"?0.001:1);
+  }
+  let nudgeToastAt=0;
+  function nudgeSelected(sx,sy,big,small){
+    const parts=selectedParts();
+    if(!parts.length)return false;
+    let step=nudgeBase();
+    if(big)step*=10;
+    if(small)step/=10;
+    const dx=r4(sx*step), dy=r4(sy*step);
+    parts.forEach(p=>{
+      const k=posKeys(p);
+      movePartTo(p,r4((+p[k[0]]||0)+dx),r4((+p[k[1]]||0)+dy));
+    });
+    commitDebounced();
+    render();
+    // 长按方向键时不要每次按键都弹提示，否则 toast 会被刷屏
+    const now=Date.now();
+    if(now-nudgeToastAt>600){
+      nudgeToastAt=now;
+      const last=parts[parts.length-1], k=posKeys(last);
+      toast(parts.length>1
+        ? `已微调 ${parts.length} 个零件：Δ=${dx} , ${dy}（步长 ${r4(step)}）`
+        : `已微调：${k[0]}=${last[k[0]]} ${k[1]}=${last[k[1]]}（步长 ${r4(step)}）`);
+    }
+    return true;
   }
   function duplicateSelected(){
     const i=selectedIndex();if(i<0){toast("先选中一个零件");return;}
@@ -2625,6 +2810,12 @@ const CadCore = (function(){
     }
     else if((e.ctrlKey||e.metaKey)&&k==="y"){e.preventDefault();redo();}
     else if((e.ctrlKey||e.metaKey)&&k==="d"){e.preventDefault();duplicateSelected();}
+    // 方向键微调选中零件：↑ = +Y（模型 y 轴向上）。没选中任何零件时放行给页面滚动。
+    else if(e.key==="ArrowLeft"||e.key==="ArrowRight"||e.key==="ArrowUp"||e.key==="ArrowDown"){
+      const d=e.key==="ArrowLeft"?[-1,0]:e.key==="ArrowRight"?[1,0]:e.key==="ArrowUp"?[0,1]:[0,-1];
+      if(!nudgeSelected(d[0],d[1],e.shiftKey,e.altKey))return;
+      e.preventDefault();
+    }
     else if(e.key==="Delete"||e.key==="Backspace"){e.preventDefault();deleteSelected();}
   });
 
@@ -2672,9 +2863,9 @@ const CadCore = (function(){
   });
   $("addBtn").addEventListener("click",()=>{
     const type=$("addType").value||"flange";
-    const p=defaultPart(type);state.parts.push(p);selectedId=p._id;commit();render();
+    const p=defaultPart(type);state.parts.push(p);setSel([p._id]);commit();render();
   });
-  $("demoBtn").addEventListener("click",()=>{state=demoState();selectedId=state.parts[0]._id;
+  $("demoBtn").addEventListener("click",()=>{state=demoState();setSel(state.parts[0]?[state.parts[0]._id]:[]);
     syncHeader();commit();render();toast("已载入示例");});
   $("fitBtn").addEventListener("click",resetView);
   function renderLib(){
@@ -2689,7 +2880,7 @@ const CadCore = (function(){
     wrap.innerHTML=h;
     wrap.querySelectorAll(".lib-add").forEach(b=>b.addEventListener("click",()=>{
       const type=b.dataset.type,sel=wrap.querySelector(`.lib-size[data-type="${type}"]`);
-      const p=gbPart(type,sel.value);state.parts.push(p);selectedId=p._id;commit();render();
+      const p=gbPart(type,sel.value);state.parts.push(p);setSel([p._id]);commit();render();
       toast("已插入 "+p._name);
     }));
   }
@@ -2742,6 +2933,11 @@ const CadCore = (function(){
     if(t==="bearing")return `${p.d}×${p.D}×${p.thick}`;
     if(t==="pin")return `Ø${p.d} ×${p.l}`;
     if(t==="key")return `${p.w}×${p.h}`;
+    if(t==="dim"){const st=p.style||"linear";
+      if(st==="radius")return `R${p.r}`;
+      if(st==="diameter")return `Ø${r4(2*(+p.r||0))}`;
+      if(st==="angle")return `${r4((+p.a2||0)-(+p.a1||0))}°`;
+      return `${p.len}`;}
     return "";
   }
   // 单件材料密度：零件自选材料优先，否则用 BOM 面板的默认材料
@@ -2749,18 +2945,25 @@ const CadCore = (function(){
     const m=+p.mat;
     return (isFinite(m)&&m>0)?m:fallback;
   }
+  // 手动标注不是实体，没有体积 / 质量，BOM 里必须跳过。
+  // 注意 data-i 仍要写 state.parts 的真实下标（qty 输入框靠它回写），
+  // 所以显示序号用单独的计数器，不能直接用 forEach 的 i。
+  const isBomPart=p=>p.type!=="dim";
   function renderBom(){
     const defMat=+$("bomMat").value;
-    let rows="",totM=0;
-    if(state.parts.length===0){$("bomBody").innerHTML='<div class="empty">还没有零件。</div>';return;}
+    let rows="",totM=0,seq=0;
+    const parts=state.parts.filter(isBomPart);
+    if(parts.length===0){$("bomBody").innerHTML='<div class="empty">还没有零件。</div>';return;}
     state.parts.forEach((p,i)=>{
+      if(!isBomPart(p))return;
+      seq++;
       const qty=p.qty||1;const pr=CadCore.partVolume(p);
       const mat=partDensity(p,defMat);
       const V=pr.volume/1000;const unit=V*mat;const m=unit*qty;totM+=m;
       const Vt=V>0?V.toFixed(2):"无",Ut=V>0?unit.toFixed(1):"无",Mt=V>0?m.toFixed(1):"无";
       const mtxt=p.mat?`${matName(+p.mat)} ${mat}`:`<span style="color:var(--ink-2)">默认 ${defMat}</span>`;
       rows+=`<tr>
-        <td>${i+1}</td>
+        <td>${seq}</td>
         <td>${esc(p._name)||TYPE_LABEL[p.type]}</td>
         <td>${TYPE_LABEL[p.type]||p.type}</td>
         <td>${mtxt}</td>
@@ -2783,14 +2986,16 @@ const CadCore = (function(){
   function bomCsv(){
     const defMat=+$("bomMat").value;
     const lines=["序号,名称,类型,材料,主要规格,数量,体积_cm3,单件质量_g,合计质量_g"];
-    let totM=0;
+    let totM=0,seq=0;
     state.parts.forEach((p,i)=>{
+      if(!isBomPart(p))return;
+      seq++;
       const qty=p.qty||1;const pr=CadCore.partVolume(p);
       const mat=partDensity(p,defMat);
       const V=pr.volume/1000;const unit=V*mat;const m=unit*qty;totM+=m;
       const nm=JSON.stringify(p._name||TYPE_LABEL[p.type]||"");
       const mt=JSON.stringify(p.mat?`${matName(+p.mat)} ${mat}`:`默认 ${defMat}`);
-      lines.push(`${i+1},${nm},${JSON.stringify(TYPE_LABEL[p.type]||p.type)},${mt},${JSON.stringify(partSpec(p))},${qty},${V>0?V.toFixed(2):""},${V>0?unit.toFixed(1):""},${V>0?m.toFixed(1):""}`);
+      lines.push(`${seq},${nm},${JSON.stringify(TYPE_LABEL[p.type]||p.type)},${mt},${JSON.stringify(partSpec(p))},${qty},${V>0?V.toFixed(2):""},${V>0?unit.toFixed(1):""},${V>0?m.toFixed(1):""}`);
     });
     lines.push(`,,,,"总质量",,,"${totM.toFixed(1)}"`);
     return "\ufeff"+lines.join("\n");
@@ -2881,6 +3086,9 @@ const CadCore = (function(){
   // 3D：拖拽 = 旋转，滚轮/捏合 = 缩放
   const ptrs=new Map();          // 当前按下的指针（支持双指捏合）
   let drag=null, move=null, pinch=null;
+  // 框选（rubber band）：a/b 为模型坐标下的两个角点。用模型坐标而不是屏幕坐标，
+  // 这样选框在缩放 / 平移后仍然贴住几何。
+  let boxSel=null;
   const canvasSize=()=>[wrap.clientWidth,wrap.clientHeight];
   const toScreen=(cx,cy)=>{const r=cv.getBoundingClientRect();return [cx-r.left,cy-r.top];};
   function toModel(clientX,clientY){
@@ -2908,24 +3116,35 @@ const CadCore = (function(){
     const [W,H]=canvasSize(),[sx,sy]=toScreen(e.clientX,e.clientY);
     cv.classList.toggle("movable",!!hitPart(lastPrims,sx,sy,view2d.k>0?view2d.k:1,W,H,10));
   }
+  // 拖动结束：move.ids 里的零件全部已按同一增量平移
   function endMove(){
     const m=move;move=null;
     cv.classList.remove("movable");
     if(!m)return;
-    const p=state.parts.find(q=>q._id===m.pid);
-    if(m.moved&&p){commit();render();toast(`已移动 ${p._name||""}：${m.keys[0]}=${p[m.keys[0]]} ${m.keys[1]}=${p[m.keys[1]]}`);}
-    else draw();
+    if(m.moved){
+      const first=state.parts.find(q=>q._id===m.ids[0]);
+      commit();render();
+      const k=m.keys[0];
+      toast(m.ids.length>1
+        ? `已移动 ${m.ids.length} 个零件：Δ=${r4(m.last[0])} , ${r4(m.last[1])}`
+        : `已移动 ${first?(first._name||""):""}：${k[0]}=${first?first[k[0]]:""} ${k[1]}=${first?first[k[1]]:""}`);
+    } else draw();
   }
   function cancelMove(){
     if(!move)return;
-    const p=state.parts.find(q=>q._id===move.pid);
-    if(p){p[move.keys[0]]=move.orig[0];p[move.keys[1]]=move.orig[1];}
+    move.ids.forEach((id,i)=>{
+      const p=state.parts.find(q=>q._id===id);
+      if(!p)return;
+      const [k0,k1]=move.keys[i], [o0,o1]=move.orig[i];
+      movePartTo(p,o0,o1);                 // 板件的孔位也要跟着回退
+    });
     move=null;cv.classList.remove("movable");draw();toast("已取消移动");
   }
-  // Esc / Ctrl+Z 中断当前交互：优先取消零件拖动，其次取消视图平移
+  // Esc / Ctrl+Z 中断当前交互：优先取消零件拖动，其次取消框选，最后取消视图平移
   function abortInteraction(){
-    if(!move&&!drag)return false;
+    if(!move&&!drag&&!boxSel)return false;
     if(move)cancelMove();
+    if(boxSel){boxSel=null;draw();}
     if(drag){drag=null;cv.classList.remove("dragging");}
     // 必须一并清空指针表：否则被中断的那根指针会残留，
     // 使下一次单指/单键操作被误判为双指捏合而失效
@@ -2957,6 +3176,45 @@ const CadCore = (function(){
     draw();
   }
 
+  // ---------- 框选（rubber band） ----------
+  // 由零件自己的图元（_pid 相同）算出屏幕包围盒，天然带上旋转 / 爆炸位移。
+  function partBBox(pid){
+    let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
+    const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
+    for(const p of lastPrims){
+      if(p._pid!==pid)continue;
+      if(p.kind==="line"){acc(p.p1[0],p.p1[1]);acc(p.p2[0],p.p2[1]);}
+      else if(p.kind==="circle"){acc(p.center[0]-p.radius,p.center[1]-p.radius);acc(p.center[0]+p.radius,p.center[1]+p.radius);}
+      else if(p.kind==="arc"){for(let a=p.a1;a<=p.a2;a+=5*D2R){acc(p.center[0]+p.radius*Math.cos(a*D2R),p.center[1]+p.radius*Math.sin(a*D2R));}}
+      else if(p.kind==="polyline"){p.points.forEach(pt=>acc(pt[0],pt[1]));}
+      else if(p.kind==="point"){acc(p.p[0],p.p[1]);}
+      else if(p.kind==="text"){acc(p.p[0],p.p[1]);}
+      else if(p.kind==="dim"){const g=CadCore.dimGeom(p);
+        for(const [a,b] of g.lines){acc(a[0],a[1]);acc(b[0],b[1]);}acc(g.text.p[0],g.text.p[1]);}
+    }
+    return minX>maxX?null:{minX,minY,maxX,maxY};
+  }
+  // 沿用 AutoCAD 的两种窗口语义：
+  //   从左往右拉 → 窗选，零件必须完整落在框内；
+  //   从右往左拉 → 交叉选，碰到就选。
+  // 只有边界重叠算不算「碰到」用包围盒判断（够用，且不会把擦边的零件漏掉）。
+  function boxSelect(a,b,additive){
+    const x0=Math.min(a[0],b[0]),x1=Math.max(a[0],b[0]);
+    const y0=Math.min(a[1],b[1]),y1=Math.max(a[1],b[1]);
+    const crossing=b[0]<a[0];
+    const hit=[];
+    for(const p of state.parts){
+      const bb=partBBox(p._id);
+      if(!bb)continue;
+      const inside=bb.minX>=x0&&bb.maxX<=x1&&bb.minY>=y0&&bb.maxY<=y1;
+      const touch=!(bb.maxX<x0||bb.minX>x1||bb.maxY<y0||bb.minY>y1);
+      if(crossing?touch:inside)hit.push(p._id);
+    }
+    setSel(additive?selIds.concat(hit):hit);
+    return {count:hit.length,crossing};
+  }
+  const boxMode=()=>!!(boxChk&&boxChk.checked);
+
   cv.addEventListener("pointerdown",e=>{
     if(cv.setPointerCapture)try{cv.setPointerCapture(e.pointerId);}catch(_){}
     ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
@@ -2965,17 +3223,47 @@ const CadCore = (function(){
     if(activeTab==="2d"){
       const [W,H]=canvasSize(),[sx,sy]=toScreen(e.clientX,e.clientY);
       const pid=hitPart(lastPrims,sx,sy,view2d.k>0?view2d.k:1,W,H,10);
+      // 框选：在空白处按下就拉橡皮筋。按住 Shift 时退回平移，
+      // 这样打开框选开关之后依然能平移视图，不必来回切。
+      if(!pid&&boxMode()&&!e.shiftKey){
+        const m0=toModel(e.clientX,e.clientY);
+        boxSel={a:m0,b:m0};
+        e.preventDefault();return;
+      }
       const p=pid?state.parts.find(q=>q._id===pid):null;
       if(p){
+        // 画布上只用 Ctrl/Cmd 做增删选择集成员。
+        // 这里**刻意不用 Shift** —— Shift 在拖拽中表示「临时关闭吸附」，
+        // 若同时拿它当「加入选择集」，Shift+拖动已选中的零件就会变成「取消选中 + 不拖动」，
+        // 直接把「Shift 拖 = 无吸附拖动」这个既有行为打掉。
+        const additive=e.ctrlKey||e.metaKey;
+        if(additive&&isSel(pid)){
+          setSel(selIds.filter(x=>x!==pid));selAnchor=pid;render();e.preventDefault();return;
+        }
+        if(additive){setSel(selIds.concat(pid));selAnchor=pid;}
+        else if(!isSel(pid)){setSel([pid]);selAnchor=pid;}
+        else selAnchor=pid;                    // 点已选中的零件：保留整组，一起拖
         if(state.explode){state.explode=0;const sl=$("explode");if(sl)sl.value=0;toast("已关闭装配爆炸，便于拖动");}
-        view2d.auto=false;                          // 冻结视图，否则每帧重新适应会「拖不动」
-        const keys=posKeys(p),[mx,my]=toModel(e.clientX,e.clientY);
-        // 捕捉候选必须在 render() 重建几何之前抓一份，且带上旋转 / 爆炸位移
-        const ownPts=primSnapPoints(lastPrims.filter(q=>q._pid===pid));
-        const tgtPts=primSnapPoints(lastPrims.filter(q=>q._pid&&q._pid!==pid));
-        move={pid,keys,orig:[+p[keys[0]]||0,+p[keys[1]]||0],from:[mx,my],moved:false,
-          own:ownPts,targets:tgtPts,snapPt:null};
-        selectedId=pid;render();cv.classList.add("movable");
+        view2d.auto=false;                     // 冻结视图，否则每帧重新适应会「拖不动」
+        // 拖动集合：每个零件记下自己的位置键与原始坐标。
+        // 不同零件的位置键并不相同（法兰是 cx/cy，板件是 x/y），
+        // 所以 keys/orig 必须逐件存，不能只存一份共用。
+        const ids=selIds.slice(),keys=[],orig=[];
+        for(const id of ids){
+          const q=state.parts.find(z=>z._id===id);
+          if(!q)continue;
+          const kk=posKeys(q);
+          keys.push(kk);orig.push([+q[kk[0]]||0,+q[kk[1]]||0]);
+        }
+        if(!ids.length||!keys.length){drag={x:e.clientX,y:e.clientY};cv.classList.add("dragging");e.preventDefault();return;}
+        const [mx,my]=toModel(e.clientX,e.clientY);
+        const idset=new Set(ids);
+        // 捕捉候选必须在 render() 重建几何之前抓一份，且带上旋转 / 爆炸位移。
+        // 被拖的一组算「自己」，其余零件才是捕捉目标。
+        const ownPts=primSnapPoints(lastPrims.filter(q=>idset.has(q._pid)));
+        const tgtPts=primSnapPoints(lastPrims.filter(q=>q._pid&&!idset.has(q._pid)));
+        move={ids,keys,orig,from:[mx,my],moved:false,own:ownPts,targets:tgtPts,snapPt:null,last:[0,0]};
+        render();cv.classList.add("movable");
         e.preventDefault();return;
       }
     }
@@ -2985,13 +3273,17 @@ const CadCore = (function(){
   cv.addEventListener("pointermove",e=>{
     if(ptrs.has(e.pointerId))ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pinch){updatePinch();return;}
+    if(boxSel){
+      boxSel.b=toModel(e.clientX,e.clientY);
+      draw();
+      return;
+    }
     if(move){
       if(!e.buttons){endMove();return;}             // 指针已抬起（capture 丢失）
-      const p=state.parts.find(q=>q._id===move.pid);
-      if(!p){endMove();return;}
       const [mx,my]=toModel(e.clientX,e.clientY);
-      let nx=r4(move.orig[0]+(mx-move.from[0]));
-      let ny=r4(move.orig[1]+(my-move.from[1]));
+      const o0=move.orig[0];
+      let nx=r4(o0[0]+(mx-move.from[0]));
+      let ny=r4(o0[1]+(my-move.from[1]));
       move.snapPt=null;
       if(snapOn()&&!e.shiftKey){
         // 对象捕捉优先于栅格：先把被拖零件的特征点对齐到其他零件的特征点，
@@ -2999,8 +3291,9 @@ const CadCore = (function(){
         const tol=12/(view2d.k>0?view2d.k:1);
         let best=null;
         if(osnapOn()){
+          const dx0=nx-o0[0], dy0=ny-o0[1];
           for(const a of move.own){
-            const ax=a[0]+(nx-move.orig[0]), ay=a[1]+(ny-move.orig[1]);
+            const ax=a[0]+dx0, ay=a[1]+dy0;
             for(const b of move.targets){
               const dx=b[0]-ax, dy=b[1]-ay;
               if(dx>tol||dx<-tol||dy>tol||dy<-tol)continue;
@@ -3015,9 +3308,21 @@ const CadCore = (function(){
           nx=r4(snapTo(nx,step));ny=r4(snapTo(ny,step));
         }
       }
-      if(nx!==p[move.keys[0]]||ny!==p[move.keys[1]])move.moved=true;
-      movePartTo(p,nx,ny);                            // 板件的孔位随零件一起平移
-      syncPosInputs(p);setCoordHint(nx,ny);
+      // 整组刚性平移：以主拖件的吸附结果为增量，其余零件按同一 Δ 跟随。
+      // 若让每个零件各自吸附，多选拖动会因为各自就近对齐而「散架」。
+      const dx=r4(nx-o0[0]), dy=r4(ny-o0[1]);
+      move.last=[dx,dy];
+      move.ids.forEach((id,i)=>{
+        const q=state.parts.find(z=>z._id===id);
+        if(!q)return;
+        const kk=move.keys[i];
+        const tx=r4(move.orig[i][0]+dx), ty=r4(move.orig[i][1]+dy);
+        if(tx!==+q[kk[0]]||ty!==+q[kk[1]])move.moved=true;
+        movePartTo(q,tx,ty);                          // 板件的孔位随零件一起平移
+      });
+      const prim=state.parts.find(z=>z._id===move.ids[move.ids.length-1]);
+      if(prim)syncPosInputs(prim);
+      setCoordHint(nx,ny);
       draw();commitDebounced();
       return;
     }
@@ -3039,6 +3344,18 @@ const CadCore = (function(){
     if(pinch){
       pinch=null;
       if(ptrs.size===1){const [only]=[...ptrs.values()];drag={x:only.x,y:only.y};}
+      return;
+    }
+    if(boxSel){
+      const b=boxSel;boxSel=null;
+      // 拖动距离过小视为「空白处单击」：只清空选择，不算一次框选
+      const w=Math.abs(b.b[0]-b.a[0])*(view2d.k>0?view2d.k:1);
+      const h=Math.abs(b.b[1]-b.a[1])*(view2d.k>0?view2d.k:1);
+      if(w<3&&h<3){draw();return;}
+      const r=boxSelect(b.a,b.b,e.ctrlKey||e.metaKey||e.shiftKey);
+      if(selIds.length)selAnchor=selIds[selIds.length-1];
+      render();
+      toast(r.count?`${r.crossing?"交叉":"窗"}选：${r.count} 个零件`:"框选未命中零件");
       return;
     }
     if(move){endMove();return;}
@@ -3096,7 +3413,7 @@ const CadCore = (function(){
 
   // 「新建」：清空为空白图纸（可 Ctrl+Z 撤销）
   $("newBtn").addEventListener("click",()=>{
-    state=newState();selectedId=state.parts[0]?state.parts[0]._id:null;
+    state=newState();setSel(state.parts[0]?[state.parts[0]._id]:[]);
     syncHeader();commit();render();toast("已新建空白图纸（Ctrl+Z 可撤销）");
   });
 
@@ -3116,7 +3433,7 @@ const CadCore = (function(){
         return;
       }catch(e){/* 草稿损坏：回落到空白图纸 */}
     }
-    selectedId=state.parts[0]?state.parts[0]._id:null;
+    setSel(state.parts[0]?[state.parts[0]._id]:[]);
     syncHeader();commit();render();
   })();
 
@@ -3147,6 +3464,23 @@ const CadCore = (function(){
     setIso:v=>{state.iso=!!v;syncViewSel();},
     osnapOn,
     setOsnap:v=>{if(osnapChk)osnapChk.checked=!!v;},
+    // 本轮新增：多选 / 框选 / 方向键微调 的测试钩子
+    selIds:()=>selIds.slice(),
+    selCount,
+    primarySel:()=>{const p=primarySel();return p?p._id:null;},
+    setSel:ids=>{setSel(ids);render();},
+    selectedParts:()=>selectedParts().map(p=>p._id),
+    boxMode,
+    setBox:v=>{if(boxChk)boxChk.checked=!!v;},
+    boxSelState:()=>boxSel?{a:boxSel.a.slice(),b:boxSel.b.slice()}:null,
+    boxSelect:(a,b,additive)=>{const r=boxSelect(a,b,additive);render();return r;},
+    partBBox,
+    nudgeBase,
+    nudge:(sx,sy,big,small)=>nudgeSelected(sx,sy,big,small),
+    moveIds:()=>move?move.ids.slice():null,
+    moveKeys:()=>move?move.keys.map(k=>k.slice()):null,
+    deleteSelected,
+    abortInteraction,
     // 3D 可见面集合（已做背面剔除 / 退化面剔除 / 远近排序），供渲染回归测试使用
     viewFaces:(W,H)=>viewFaces(tris3d().tris,W||1080,H||720,
       document.body.classList.contains("theme-dark"),tris3d().solidOf),
