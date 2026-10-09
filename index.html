@@ -201,6 +201,9 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
   outline:none;min-height:320px;background:var(--panel-2);color:var(--ink)}
 .theme-dark .modal textarea{background:var(--inset)}
 .modal .foot{padding:12px 16px;border-top:1px solid var(--line-2);display:flex;gap:8px;justify-content:flex-end}
+.modal.wide{width:min(880px,94vw)}
+.modal .form.tight{padding:12px 16px;display:grid;grid-template-columns:1fr 1fr;gap:0 18px;align-content:start}
+.modal .form.tight .row.wide-row{grid-column:1/-1}
 .bom{padding:6px 16px 14px;overflow:auto;max-height:62vh}
 .bom-tbl{width:100%;border-collapse:collapse;font-size:12px}
 .bom-tbl th,.bom-tbl td{padding:7px 8px;text-align:left;border-bottom:1px solid var(--line-2);white-space:nowrap}
@@ -304,7 +307,14 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <button class="btn sm" id="undoBtn" title="撤销 (Ctrl+Z)">⤺ 撤销</button>
       <button class="btn sm" id="redoBtn" title="重做 (Ctrl+Shift+Z)">⤻ 重做</button>
       <span class="view-hint" id="viewHint">滚轮缩放 · 拖拽平移</span>
-      <label class="switch" title="拖动零件时吸附到网格（按住 Shift 临时关闭）"><input type="checkbox" id="snapChk" checked><span>吸附</span></label>
+      <label class="switch" title="拖动零件时吸附到栅格（按住 Shift 临时关闭全部吸附）"><input type="checkbox" id="snapChk" checked><span>栅格</span></label>
+      <label class="switch" title="对象捕捉：吸附到其他零件的端点 / 中点 / 圆心 / 象限点，优先于栅格"><input type="checkbox" id="osnapChk" checked><span>捕捉</span></label>
+      <select id="viewSel" title="自动投影视图：由 3D 模型生成主/俯/左视图与等轴测，含消隐轮廓"
+        style="padding:3px 6px;font-size:12px;border-radius:6px;border:1px solid var(--bd,#d0d5dd);background:var(--bg2,#fff)">
+        <option value="none">无投影</option>
+        <option value="three">三视图</option>
+        <option value="three_iso">三视图 + 等轴测</option>
+      </select>
       <button class="btn sm" id="fitBtn" title="适应窗口">⤢ 适应</button>
       <div class="explode">
         <label>装配爆炸</label>
@@ -328,6 +338,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
         <option value="advanced">曲面 BREP</option>
       </select>
       <button class="btn" id="svgBtn">⬇ SVG</button>
+      <button class="btn" id="gcodeBtn">⚙ G-code</button>
       <button class="btn" id="jsonBtn">⬇ JSON</button>
       <button class="btn" id="bomBtn">📋 BOM</button>
       <button class="btn" id="copyBtn">复制 JSON</button>
@@ -383,6 +394,21 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
   </div>
 </div>
 
+<!-- G-code 输出（CNC / 激光） -->
+<div class="modal-mask" id="gcodeMask">
+  <div class="modal wide">
+    <header><h1>G-code 输出 · CNC / 激光切割</h1><div class="spacer" style="flex:1"></div>
+      <button class="btn sm" id="gcodeClose">关闭</button></header>
+    <div class="form tight" id="gcodeForm"></div>
+    <textarea id="gcodeCode" spellcheck="false" readonly style="min-height:300px"></textarea>
+    <div class="foot">
+      <span id="gcodeStat" style="margin-right:auto;color:var(--ink-2);font-size:12px"></span>
+      <button class="btn" id="gcodeCopy">复制</button>
+      <button class="btn primary" id="gcodeDl">下载 .nc</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-mask" id="modalMask">
   <div class="modal">
     <header><h1>编辑 / 导入 spec JSON</h1><div class="spacer" style="flex:1"></div>
@@ -410,7 +436,7 @@ const r4 = v => Math.round((+v||0)*1e4)/1e4;
 
 const CadCore = (function(){
   const D2R = Math.PI/180;
-  const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Dim:4,Text:6,Frame:7};
+  const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Dim:4,View:5,Text:6,Frame:7};
   const UNITS_MAP = {mm:4,cm:5,m:6,inch:1,in:1};
 
   // ---------- 2D 几何：spec -> primitives ----------
@@ -424,11 +450,15 @@ const CadCore = (function(){
       const x=+part.x,y=+part.y,w=+part.w,h=+part.h;
       const fr=Math.max(0,Math.min(+part.filletR||0,Math.min(w,h)/2));
       if(fr>1e-6){
-        // 圆角矩形：4 条直线 + 4 段圆弧。这是 arc 图元唯一的真实生产者，
-        // DXF/SVG/画布三处渲染器与包围盒计算都会走到 arc 分支。
-        const pts=[[x+fr,y],[x+w-fr,y],[x+w,y+fr],[x+w,y+h-fr],
-                   [x+w-fr,y+h],[x+fr,y+h],[x,y+h-fr],[x,y+fr]];
-        prims.push({kind:"polyline",points:pts,closed:false,layer});
+        // 圆角矩形 = 4 条直边 + 4 段圆弧。这是 arc 图元唯一的真实生产者，
+        // DXF/SVG/画布/G-code 四处都会走到 arc 分支。
+        // 注意不能改用一条 8 点折线把弧的两个端点直接相连 —— 那样每段弧都会多出一条
+        // 弦线（图上多 4 条斜线），且 G-code 的轮廓串链会被弦线带偏、断成 5 条。
+        const E=(a,b)=>prims.push({kind:"line",p1:a,p2:b,layer});
+        E([x+fr,y],[x+w-fr,y]);
+        E([x+w,y+fr],[x+w,y+h-fr]);
+        E([x+w-fr,y+h],[x+fr,y+h]);
+        E([x,y+h-fr],[x,y+fr]);
         prims.push({kind:"arc",center:[x+w-fr,y+fr],radius:fr,a1:270,a2:360,layer});
         prims.push({kind:"arc",center:[x+w-fr,y+h-fr],radius:fr,a1:0,a2:90,layer});
         prims.push({kind:"arc",center:[x+fr,y+h-fr],radius:fr,a1:90,a2:180,layer});
@@ -504,54 +534,70 @@ const CadCore = (function(){
 
   function autoDims(part){
     const d=[]; const t=part.type;
-    const add=(p1,p2,angle,meas,text)=>d.push({kind:"dim",p1,p2,angle,meas,text,layer:"Dim"});
+    // 线性尺寸：长 / 宽 / 高 / 厚度 / 对边距 / 杆长
+    const add=(p1,p2,angle,meas,text)=>d.push({kind:"dim",style:"linear",p1,p2,angle,meas,text,layer:"Dim"});
+    // Ø 直径尺寸：圆 / 孔 / 分度圆。a = 引出线方向（度）
+    const addD=(c,r,a,text)=>d.push({kind:"dim",style:"diameter",c,r,a,text,layer:"Dim"});
+    // R 半径尺寸：圆角 / 圆弧。引出线由圆心穿出圆弧，箭尖落在弧上
+    const addR=(c,r,a,text)=>d.push({kind:"dim",style:"radius",c,r,a,text,layer:"Dim"});
+    // 角度尺寸：顶点 v + 起止角 a1/a2 + 弧半径 r
+    const addA=(v,a1,a2,r,text)=>d.push({kind:"dim",style:"angle",v,a1,a2,r,text,layer:"Dim"});
+    // 多个孔的 Ø 引出线按 45°/135°/225°/315° 轮换，避免同一区域引线叠在一起
+    const holeDims=hs=>(hs||[]).forEach((o,i)=>addD([+o.cx,+o.cy],+o.r,45+90*(i%4),`%%C${r4((+o.r)*2)}`));
     if(t==="flange"){
       const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0),bc=+part.boltCircle,br=+part.boltR,n=+part.nBolts;
-      add([cx-od/2,cy],[cx+od/2,cy],0,[cx,cy-od/2-20],`${od}`);
-      if(idd>0) add([cx,cy-idd/2],[cx,cy+idd/2],90,[cx-idd/2-20,cy],`${idd}`);
-      if(bc>0) add([cx-bc/2,cy],[cx+bc/2,cy],0,[cx,cy+od/2+20],`%%C${bc}`);
-      if(n>0&&br>0){const a=2*Math.PI*0/n;const bx=cx+(bc/2)*Math.cos(a),by=cy+(bc/2)*Math.sin(a);
-        add([bx-br,by],[bx+br,by],0,[bx,by+br+14],`%%C${br*2}`);}
+      addD([cx,cy],od/2,30,`%%C${od}`);
+      if(idd>0) addD([cx,cy],idd/2,210,`%%C${idd}`);
+      if(bc>0) addD([cx,cy],bc/2,150,`%%C${bc}`);
+      if(n>0&&br>0){
+        addD([cx+bc/2,cy],br,90,`%%C${r4(br*2)}`);
+        // 均布孔的夹角（360/n）—— 机械图上的常规标注
+        if(n>1) addA([cx,cy],0,360/n,(bc/2)*0.55,`${r4(360/n)}%%D`);
+      }
     } else if(t==="gear"){
       const cx=+part.cx,cy=+part.cy,m=+part.module,z=+part.teeth,hr=+(part.holeR||0);
       const pitch=m*z/2,outer=pitch+m;
-      add([cx-outer,cy],[cx+outer,cy],0,[cx,cy-outer-20],`%%C${Math.round(2*outer)}`);
-      add([cx-pitch,cy],[cx+pitch,cy],0,[cx,cy+pitch+20],`%%C${Math.round(2*pitch)}`);
-      if(hr>0) add([cx-hr,cy],[cx+hr,cy],0,[cx,cy-hr-16],`%%C${Math.round(2*hr)}`);
+      addD([cx,cy],outer,60,`%%C${Math.round(2*outer)}`);      // 齿顶圆
+      addD([cx,cy],pitch,240,`%%C${Math.round(2*pitch)}`);     // 分度圆
+      if(hr>0) addD([cx,cy],hr,300,`%%C${Math.round(2*hr)}`);  // 中心孔
     } else if(t==="plate"){
       const x=+part.x,y=+part.y,w=+part.w,h=+part.h;
+      const fr=Math.max(0,Math.min(+part.filletR||0,Math.min(w,h)/2));
       add([x,y],[x+w,y],0,[x+w/2,y-20],`${w}`);
       add([x,y],[x,y+h],90,[x-20,y+h/2],`${h}`);
+      if(fr>1e-6) addR([x+fr,y+fr],fr,225,`R${r4(fr)}`);      // 左下圆角半径
+      holeDims(part.holes);
     } else if(t==="bracket"){
       const x=+part.x,y=+part.y,w=+part.w,h=+part.h,th=+(part.t||Math.min(w,h)*0.2);
       add([x,y],[x+w,y],0,[x+w/2,y-20],`${w}`);
       add([x,y],[x,y+h],90,[x-20,y+h/2],`${h}`);
       add([x,y+h],[x+th,y+h],0,[x+th/2,y+h+20],`${th}`);
+      holeDims(part.holes);
     } else if(t==="tube"){
       const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0);
-      add([cx-od/2,cy],[cx+od/2,cy],0,[cx,cy-od/2-20],`${od}`);
-      if(idd>0) add([cx,cy-idd/2],[cx,cy+idd/2],90,[cx-idd/2-20,cy],`%%C${idd}`);
+      addD([cx,cy],od/2,30,`%%C${od}`);
+      if(idd>0) addD([cx,cy],idd/2,210,`%%C${idd}`);
     } else if(t==="shaft"){
       const cx=+part.cx,cy=+part.cy,r=+part.r,kw=+part.kw,kd=+part.kd;
-      add([cx-r,cy],[cx+r,cy],0,[cx,cy-r-20],`%%C${Math.round(2*r)}`);
+      addD([cx,cy],r,270,`%%C${Math.round(2*r)}`);
       add([cx-kw/2,cy+r-kd],[cx+kw/2,cy+r-kd],0,[cx,cy+r-kd+16],`${kw}`);
     } else if(t==="nut"){
       const cx=+part.cx,cy=+part.cy,s=+part.s,d=+part.d;
-      add([cx-s/2,cy],[cx+s/2,cy],0,[cx,cy-s/2-18],`${s}`);
-      add([cx,cy-d/2],[cx,cy+d/2],90,[cx-d/2-18,cy],`%%C${d}`);
+      add([cx-s/2,cy],[cx+s/2,cy],0,[cx,cy-s/2-18],`${s}`);    // 对边距 s
+      addD([cx,cy],d/2,270,`%%C${d}`);
     } else if(t==="bolt"){
       const cx=+part.cx,cy=+part.cy,s=+part.s,k=+part.k,d=+part.d,l=+part.l;
       const hh=k;
       add([cx+hh,cy-d/2],[cx+hh+l,cy-d/2],0,[cx+hh+l/2,cy-d/2-16],`${l}`);
-      add([cx+hh,cy-d/2],[cx+hh,cy+d/2],90,[cx+hh-18,cy],`%%C${d}`);
+      addD([cx+hh+l/2,cy],d/2,90,`%%C${d}`);
     } else if(t==="bearing"){
       const cx=+part.cx,cy=+part.cy,d=+part.d,D=+part.D;
-      add([cx-D/2,cy],[cx+D/2,cy],0,[cx,cy-D/2-18],`%%C${D}`);
-      add([cx-d/2,cy],[cx+d/2,cy],0,[cx,cy+d/2+18],`%%C${d}`);
+      addD([cx,cy],D/2,60,`%%C${D}`);
+      addD([cx,cy],d/2,240,`%%C${d}`);
     } else if(t==="pin"){
       const cx=+part.cx,cy=+part.cy,d=+part.d,l=+part.l,r1=d/2,r2=r1+l/50;
       add([cx-l/2,cy-r1],[cx+l/2,cy-r2],0,[cx,cy-r2-16],`${l}`);
-      add([cx+l/2,cy-r2],[cx+l/2,cy+r2],90,[cx+l/2+20,cy],`%%C${(r2*2).toFixed(1)}`);
+      addD([cx+l/2,cy],r2,0,`%%C${r4(r2*2)}`);
     }
     return d;
   }
@@ -568,7 +614,11 @@ const CadCore = (function(){
       if(pr.kind==="line")return {...pr,p1:R(pr.p1),p2:R(pr.p2)};
       if(pr.kind==="point")return {...pr,p:R(pr.p)};
       if(pr.kind==="text")return {...pr,p:R(pr.p)};
-      if(pr.kind==="dim")return {...pr,p1:R(pr.p1),p2:R(pr.p2),meas:R(pr.meas)};
+      if(pr.kind==="dim"){
+        if(pr.style==="radius"||pr.style==="diameter")return {...pr,c:R(pr.c),a:(+pr.a||0)+rot};
+        if(pr.style==="angle")return {...pr,v:R(pr.v),a1:(+pr.a1||0)+rot,a2:(+pr.a2||0)+rot};
+        return {...pr,p1:R(pr.p1),p2:R(pr.p2),meas:R(pr.meas)};
+      }
       return pr;
     });
   }
@@ -590,6 +640,37 @@ const CadCore = (function(){
       return [(+p.x||0)+(+p.w||0)/2,(+p.y||0)+(+p.h||0)/2];
     return [+p.cx||0,+p.cy||0];
   }
+  // ---------- 镜像 ----------
+  // 绕零件自身中心翻转（对称件的常规做法）：mirror="x" 时 x 取反，"y" 时 y 取反。
+  // 注意镜像会反转多边形绕向 —— 2D 无影响，但 3D 必须同步反转三角面绕向，
+  // 否则法向朝内，3D 预览的背面剔除会把整个实体剔没，STL 也会是反的。
+  const mirrorOf=p=>(p.mirror==="x"||p.mirror==="y")?p.mirror:null;
+  function mirrorPrims(prims,part){
+    const m=mirrorOf(part); if(!m)return prims;
+    const [mx,my]=partCenter(part);
+    const sx=m==="x"?-1:1, sy=m==="y"?-1:1;
+    const F=p=>[mx+(p[0]-mx)*sx, my+(p[1]-my)*sy];
+    // 方向角镜像：X 轴镜像 θ→180−θ；Y 轴镜像 θ→−θ
+    const A=a=>m==="x"?180-a:-a;
+    return prims.map(pr=>{
+      if(pr.kind==="line")return {...pr,p1:F(pr.p1),p2:F(pr.p2)};
+      if(pr.kind==="circle")return {...pr,center:F(pr.center)};
+      if(pr.kind==="polyline")return {...pr,points:pr.points.map(F)};
+      if(pr.kind==="point")return {...pr,p:F(pr.p)};
+      if(pr.kind==="text")return {...pr,p:F(pr.p)};
+      if(pr.kind==="arc"){
+        // 弧按 a1→a2 逆时针扫；镜像后扫向反转，交换起止角以维持 CCW 表示
+        const b1=A(pr.a1),b2=A(pr.a2);
+        return {...pr,center:F(pr.center),a1:Math.min(b1,b2),a2:Math.max(b1,b2)};
+      }
+      if(pr.kind==="dim"){
+        if(pr.style==="radius"||pr.style==="diameter")return {...pr,c:F(pr.c),a:A(+pr.a||0)};
+        if(pr.style==="angle")return {...pr,v:F(pr.v),a1:A(+pr.a1||0),a2:A(+pr.a2||0)};
+        return {...pr,p1:F(pr.p1),p2:F(pr.p2),meas:F(pr.meas),angle:A(+pr.angle||0)};
+      }
+      return pr;
+    });
+  }
   function buildPrimitives(state){
     const ex=state.explode||0;
     const parts=state.parts;
@@ -602,9 +683,11 @@ const CadCore = (function(){
       const dx=(px-cenx)*ex, dy=(py-ceny)*ex, rot=+p.rot||0;
       // 给图元打上所属零件 id：2D 画布命中测试 / 拖拽移动靠它反查零件
       const tag=a=>{for(const o of a)o._pid=p._id;return a;};
-      if(p.out2d!==false){ prims.push(...tag(xform(partToPrimitives(p),px,py,rot,dx,dy))); }
-      if(p.autoDim){ prims.push(...tag(xform(autoDims(p),px,py,rot,dx,dy))); }
+      if(p.out2d!==false){ prims.push(...tag(xform(mirrorPrims(partToPrimitives(p),p),px,py,rot,dx,dy))); }
+      if(p.autoDim){ prims.push(...tag(xform(mirrorPrims(autoDims(p),p),px,py,rot,dx,dy))); }
     });
+    // 自动三视图 / 等轴测：由 3D 网格反推 2D 可见轮廓，追加后 2D 预览、DXF、SVG 三处同时生效
+    if(state.views||state.iso) prims.push(...threeViews(state,{views:state.views!==false,iso:state.iso!==false}));
     // 图框 / 标题栏：基于内容包围盒生成，追加后 2D 预览、DXF、SVG 三处同时生效
     prims.push(...titleBlockPrims(state,prims));
     // 图层显示开关（state.hidden）：对 2D 预览、DXF、SVG 同时生效
@@ -770,6 +853,19 @@ const CadCore = (function(){
     out.forEach((sol,i)=>{
       const p=owner[i];
       const [px,py]=partCenter(p);
+      const m=mirrorOf(p);
+      if(m){
+        const sx=m==="x"?-1:1, sy=m==="y"?-1:1;
+        const F=q=>q.length>2
+          ?[px+(q[0]-px)*sx, py+(q[1]-py)*sy, q[2]]
+          :[px+(q[0]-px)*sx, py+(q[1]-py)*sy];
+        sol.outer=sol.outer.map(F);
+        sol.holes=sol.holes.map(h=>h.map(F));
+        if(sol.apex)sol.apex=F(sol.apex);
+        if(sol.cx!=null){sol.cx=px+(sol.cx-px)*sx;sol.cy=py+(sol.cy-py)*sy;}
+        // 注：镜像（反射）会整体反转环的绕向，但 extrude 内部已把绕向规范回
+        // 「外环 CCW / 孔洞 CW」，因此这里不需要翻三角面 —— 翻面反而会让法向朝内。
+      }
       const dx=(px-cenx)*ex, dy=(py-ceny)*ex, rot=+p.rot||0;
       xform3d(sol,px,py,rot,dx,dy);
     });
@@ -879,7 +975,14 @@ const CadCore = (function(){
   //   侧壁 [p0,q0,qh]+[p0,qh,ph] 在「材料在左」的环上给出朝外法向。
   // 侧壁直接由原始环生成（外环 CCW、孔洞 CW），不经过桥接缝隙，
   // 避免在缝隙处产生零厚度膜片，同时保证法向严格朝外。
-  function extrude(outer,holes,thick){const tris=[];
+  function extrude(outer,holes,thick){
+    // 绕向规范化：外环一律 CCW、孔洞一律 CW。
+    // 桥接（bridge）与耳切（earClip）都依赖这个约定：bridge 按「外环 CCW 减去 CW 孔」
+    // 计算合并环的有向面积，若外环本身是 CW，孔会被当成材料填实。
+    // 零件轮廓生成器与镜像（反射）都可能给出 CW 外环，这里统一兜住，调用方无需关心。
+    if(area(outer)<0) outer=outer.slice().reverse();
+    holes=holes.map(h=>area(h)>0?h.slice().reverse():h);
+    const tris=[];
     const wallOf=(ring,reverse)=>{
       const r=reverse?ring.slice().reverse():ring,m=r.length;
       for(let i=0;i<m;i++){const p=r[i],q=r[(i+1)%m];
@@ -962,6 +1065,117 @@ const CadCore = (function(){
     return tris.filter(t=>triArea2(t[0],t[1],t[2])>AREA_EPS);
   }
 
+  // ---------- 自动三视图：从三角面网格提取可见轮廓 ----------
+  // 消隐（HLR）的轻量替代：JS 生态没有成熟的 HLR 库（全 GitHub 搜下来只有个位数 star 的项目），
+  // 而完整 HLR 需要精确的 B-Rep 拓扑。这里用「轮廓线 + 锐边」近似，效果对机械零件足够：
+  //   一条边被两个三角面共享 ——
+  //     · 一面可见、一面背向 → 轮廓线（silhouette），必画
+  //     · 两面都可见且二面角够大 → 真实棱边，画
+  //     · 两面都可见且近似共面 → 端面三角化产生的内部对角线，不画
+  //     · 两面都背向 → 被自身遮挡，不画
+  // 这样既能得到孔口 / 台阶 / 外轮廓，又不会画出端面上杂乱的对角线与桥接缝隙。
+  const EDGE_COS = Math.cos(25*D2R);        // 二面角 > 25° 视为真实棱边
+  function meshEdges(tris){
+    const map=new Map();
+    const key=v=>Math.round(v[0]*1e4)+","+Math.round(v[1]*1e4)+","+Math.round(v[2]*1e4);
+    for(const t of tris){
+      const u=[t[1][0]-t[0][0],t[1][1]-t[0][1],t[1][2]-t[0][2]];
+      const w=[t[2][0]-t[0][0],t[2][1]-t[0][1],t[2][2]-t[0][2]];
+      let n=[u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0]];
+      const nl=Math.hypot(n[0],n[1],n[2]);if(!(nl>1e-12))continue;
+      n=[n[0]/nl,n[1]/nl,n[2]/nl];
+      const ks=[key(t[0]),key(t[1]),key(t[2])];
+      for(let i=0;i<3;i++){
+        const ka=ks[i],kb=ks[(i+1)%3];
+        const ek=ka<kb?ka+"|"+kb:kb+"|"+ka;
+        let e=map.get(ek);
+        if(!e){e={a:t[i],b:t[(i+1)%3],n:[]};map.set(ek,e);}
+        e.n.push(n);
+      }
+    }
+    return map;
+  }
+  // 按正交基（R 右 / U 上 / V 指向观察者）投影，只保留可见轮廓边
+  function projEdges(edges,R,U,V){
+    const d=(p,q)=>p[0]*q[0]+p[1]*q[1]+p[2]*q[2];
+    const out=[];
+    edges.forEach(e=>{
+      const n0=e.n[0],n1=e.n.length>1?e.n[1]:null;
+      const v0=d(n0,V)>1e-9, v1=n1?d(n1,V)>1e-9:v0;
+      let keep=false;
+      if(!n1)keep=v0;                                  // 开边界（闭合实体理论上不出现）
+      else if(v0!==v1)keep=true;                       // 轮廓线
+      else if(v0)keep=d(n0,n1)<EDGE_COS;               // 两面都可见：仅取真实棱边
+      if(!keep)return;
+      out.push([[d(e.a,R),d(e.a,U)],[d(e.b,R),d(e.b,U)]]);
+    });
+    return out;
+  }
+  // 与 3D 预览同源的等轴测正交基
+  function isoBasis(az,el){
+    const ca=Math.cos(az),sa=Math.sin(az),ce=Math.cos(el),se=Math.sin(el);
+    return {R:[-sa,ca,0],U:[-ca*se,-sa*se,ce],V:[ca*ce,sa*ce,se]};
+  }
+  const _viewCache={key:null,prims:null};
+  const _viewInfo={};
+  // 生成 GB 第一角投影三视图 + 等轴测，布局遵循「长对正 / 高平齐 / 宽相等」：
+  //   主视图 u=x,v=z（基准）｜左视图 u=y,v=z（接主视图右侧）｜俯视图 u=x,v=-y（接主视图下方）
+  // 三个视图共用同一网格坐标系，对齐关系由构造保证，不需要事后拼对。
+  function threeViews(state,opts){
+    opts=opts||{};
+    const wantViews=opts.views!==false, wantIso=opts.iso!==false;
+    const key=JSON.stringify([state.parts,state.explode,wantViews,wantIso]);
+    if(_viewCache.key===key)return _viewCache.prims;
+    const solids=buildSolidContours(state);
+    const tris=[];
+    for(const s of solids){const f=solidFacets(s);for(const t of f)tris.push(t);}
+    if(!tris.length){_viewCache.key=key;_viewCache.prims=[];return [];}
+    const edges=meshEdges(tris);
+    let mnx=1e9,mny=1e9,mnz=1e9,mxx=-1e9,mxy=-1e9,mxz=-1e9;
+    for(const t of tris)for(const v of t){
+      if(v[0]<mnx)mnx=v[0]; if(v[0]>mxx)mxx=v[0];
+      if(v[1]<mny)mny=v[1]; if(v[1]>mxy)mxy=v[1];
+      if(v[2]<mnz)mnz=v[2]; if(v[2]>mxz)mxz=v[2];
+    }
+    const gap=Math.max((mxx-mnx+mxy-mny+mxz-mnz)/9,16);
+    // 三视图布局参数：左视图水平偏移 dxL、俯视图垂直偏移 dyT。
+    // 记到 _viewInfo 里供回归测试校验「长对正 / 高平齐 / 宽相等」。
+    const dxL=(mxx-mny)+gap, dyT=(mnz+mny)-gap;
+    Object.assign(_viewInfo,{mnx,mny,mnz,mxx,mxy,mxz,gap,dxL,dyT});
+    const prims=[];
+    const push=(segs,dx,dy)=>segs.forEach(s=>prims.push({kind:"line",
+      p1:[r4(s[0][0]+dx),r4(s[0][1]+dy)],p2:[r4(s[1][0]+dx),r4(s[1][1]+dy)],layer:"View"}));
+    const LBL=(txt,x,y,h)=>prims.push({kind:"text",p:[r4(x),r4(y)],value:txt,height:r4(h),layer:"View"});
+    const lh=gap*0.42;
+    if(wantViews){
+      // 主视图：从 −Y 看，u=x / v=z
+      push(projEdges(edges,[1,0,0],[0,0,1],[0,-1,0]),0,0);
+      LBL("主视图",(mnx+mxx)/2,mnz-gap*0.55,lh);
+      // 左视图：从 −X 看，u=y / v=z；水平接到主视图右侧（长对正）
+      push(projEdges(edges,[0,1,0],[0,0,1],[-1,0,0]),dxL,0);
+      LBL("左视图",dxL+(mny+mxy)/2,mnz-gap*0.55,lh);
+      // 俯视图：从 +Z 看，u=x / v=−y；垂直接到主视图下方（高平齐）
+      push(projEdges(edges,[1,0,0],[0,-1,0],[0,0,1]),0,dyT);
+      LBL("俯视图",(mnx+mxx)/2,dyT-mxy-gap*0.55,lh);
+    }
+    if(wantIso){
+      const b=isoBasis(-135*D2R,30*D2R);
+      const segs=projEdges(edges,b.R,b.U,b.V);
+      let a0=1e9,b0=1e9,a1=-1e9,b1=-1e9;
+      for(const s of segs)for(const p of s){
+        if(p[0]<a0)a0=p[0]; if(p[0]>a1)a1=p[0];
+        if(p[1]<b0)b0=p[1]; if(p[1]>b1)b1=p[1];
+      }
+      if(a0<=a1){
+        const dxI=(mxx+gap)-a0, dyI=(mnz-gap)-b1;
+        push(segs,dxI,dyI);
+        LBL("等轴测",dxI+(a0+a1)/2,dyI+b0-gap*0.55,lh);
+      }
+    }
+    _viewCache.key=key;_viewCache.prims=prims;
+    return prims;
+  }
+
   // ---------- DXF R2010 文本生成 ----------
   function primToDXF(p){
     const L=[];const lay=p.layer||"Part";
@@ -975,31 +1189,76 @@ const CadCore = (function(){
     else if(p.kind==="dim"){return dimToDXF(p);}
     return L.join("\n")+"\n";
   }
-  // 几何标注（延伸线 + 尺寸线 + 箭头 + 文字），置于 Dim 层；CAD 中以视觉标注呈现
-  function dimToDXF(p){
+  // 统一算出标注的可见几何（线段 + 文字），DXF / SVG / 画布 / 包围盒 / 命中测试五处共用，
+  // 避免同一套标注逻辑写五遍而走样。返回 {lines:[[a,b],...], text:{p,v,h,rot}}
+  // 四种样式：linear（默认，线性）｜radius（R 半径）｜diameter（Ø 直径）｜angle（角度）
+  function dimGeom(p){
+    const lines=[];
+    // V 形箭头：tip 为箭尖，dir 为箭头指向；两条倒刺落在 tip − dir·s 两侧
+    const arrow=(tip,dir,s)=>{
+      const px=-dir[1],py=dir[0];
+      const b=[tip[0]-dir[0]*s,tip[1]-dir[1]*s];
+      lines.push([tip,[b[0]+px*s*0.42,b[1]+py*s*0.42]]);
+      lines.push([tip,[b[0]-px*s*0.42,b[1]-py*s*0.42]]);
+    };
+    if(p.style==="radius"||p.style==="diameter"){
+      const [cx,cy]=p.c,r=Math.abs(+p.r)||0,a=(p.a||0)*D2R;
+      const d=[Math.cos(a),Math.sin(a)],size=Math.max(3,r*0.22);
+      if(p.style==="diameter"){
+        const a1=[cx-d[0]*r,cy-d[1]*r],a2=[cx+d[0]*r,cy+d[1]*r];
+        lines.push([a1,a2]);
+        arrow(a1,[-d[0],-d[1]],size);
+        arrow(a2,d,size);
+        const t=[cx+d[0]*r*0.5,cy+d[1]*r*0.5];
+        return {lines,text:{p:t,v:p.text!=null?p.text:"%%C"+r4(r*2),h:size*0.95,rot:0}};
+      }
+      // 半径：引出线从圆心穿出圆弧，箭尖落在圆弧上、指向外侧
+      const e=[cx+d[0]*r,cy+d[1]*r],o=[cx+d[0]*r*1.5,cy+d[1]*r*1.5];
+      lines.push([o,e]);
+      arrow(e,d,size);
+      return {lines,text:{p:o,v:p.text!=null?p.text:"R"+r4(r),h:size*0.95,rot:0}};
+    }
+    if(p.style==="angle"){
+      const [vx,vy]=p.v,rr=Math.max(Math.abs(+p.r)||0,1);
+      const a1=(p.a1||0)*D2R;
+      let sw=((p.a2||0)-(p.a1||0))*D2R;
+      while(sw<=0)sw+=2*Math.PI;
+      const N=Math.max(6,Math.ceil(sw/(6*D2R))),pts=[];
+      for(let i=0;i<=N;i++){const a=a1+sw*i/N;pts.push([vx+rr*Math.cos(a),vy+rr*Math.sin(a)]);}
+      for(let i=0;i<N;i++)lines.push([pts[i],pts[i+1]]);
+      // 两条边长（由顶点向弧端稍作延伸，形成夹角）
+      lines.push([[vx,vy],[vx+rr*1.15*Math.cos(a1),vy+rr*1.15*Math.sin(a1)]]);
+      lines.push([[vx,vy],[vx+rr*1.15*Math.cos(a1+sw),vy+rr*1.15*Math.sin(a1+sw)]]);
+      const as=Math.max(3,rr*0.18);
+      arrow(pts[0],[Math.sin(a1),-Math.cos(a1)],as);
+      arrow(pts[N],[-Math.sin(a1+sw),Math.cos(a1+sw)],as);
+      const am=a1+sw/2;
+      return {lines,text:{p:[vx+rr*0.6*Math.cos(am),vy+rr*0.6*Math.sin(am)],
+        v:p.text!=null?p.text:r4(sw/D2R)+"%%D",h:Math.max(3,rr*0.22),rot:0}};
+    }
+    // 线性（默认）
     const [x1,y1]=p.p1,[x2,y2]=p.p2,ang=(p.angle||0)*D2R;
     const dir=[Math.cos(ang),Math.sin(ang)],perp=[-Math.sin(ang),Math.cos(ang)];
     const off=(p.meas[0]-x1)*perp[0]+(p.meas[1]-y1)*perp[1];
     const d1=[x1+perp[0]*off,y1+perp[1]*off],d2=[x2+perp[0]*off,y2+perp[1]*off];
-    const len=Math.hypot(d2[0]-d1[0],d2[1]-d1[1]);
-    const th=Math.max(3,len*0.12),txt=p.text!=null?p.text:Math.round(len);
-    const L=[];const lay="Dim";
+    const len=Math.hypot(d2[0]-d1[0],d2[1]-d1[1]),size=Math.max(3,len*0.12);
+    lines.push([[x1,y1],[x1+perp[0]*(off+3),y1+perp[1]*(off+3)]]);
+    lines.push([[x2,y2],[x2+perp[0]*(off+3),y2+perp[1]*(off+3)]]);
+    lines.push([d1,d2]);
+    arrow(d1,[-dir[0],-dir[1]],size);
+    arrow(d2,dir,size);
+    return {lines,text:{p:[(d1[0]+d2[0])/2,(d1[1]+d2[1])/2],
+      v:p.text!=null?p.text:String(Math.round(len)),h:size*0.9,rot:Math.abs(dir[0])<0.5?90:0}};
+  }
+  // 标注在 DXF 中以「几何 + TEXT」呈现（视觉标注）
+  function dimToDXF(p){
+    const g=dimGeom(p),lay="Dim";
     const line=(a,b)=>"0\nLINE\n8\n"+lay+`\n10\n${a[0]}\n20\n${a[1]}\n11\n${b[0]}\n21\n${b[1]}\n`;
-    // 延伸线
-    L.push(line([x1,y1],[x1+perp[0]*(off+3),y1+perp[1]*(off+3)]));
-    L.push(line([x2,y2],[x2+perp[0]*(off+3),y2+perp[1]*(off+3)]));
-    // 尺寸线
-    L.push(line(d1,d2));
-    // 箭头（斜线）
-    const a1=[d1[0]-dir[0]*th*0.5-perp[0]*th*0.4,d1[1]-dir[1]*th*0.5-perp[1]*th*0.4];
-    const a2=[d1[0]+dir[0]*th*0.5-perp[0]*th*0.4,d1[1]+dir[1]*th*0.5-perp[1]*th*0.4];
-    const b1=[d2[0]-dir[0]*th*0.5+perp[0]*th*0.4,d2[1]-dir[1]*th*0.5+perp[1]*th*0.4];
-    const b2=[d2[0]+dir[0]*th*0.5+perp[0]*th*0.4,d2[1]+dir[1]*th*0.5+perp[1]*th*0.4];
-    L.push(line(a1,a2));L.push(line(b1,b2));
-    // 文字
-    const mid=[(d1[0]+d2[0])/2,(d1[1]+d2[1])/2];
-    L.push("0\nTEXT\n8\n"+lay+`\n10\n${mid[0]}\n20\n${mid[1]}\n40\n${(th*0.9).toFixed(2)}\n1\n${txt}\n72\n1\n11\n${mid[0]}\n21\n${mid[1]}\n`);
-    return L.join("");
+    let s="";
+    for(const [a,b] of g.lines)s+=line(a,b);
+    const t=g.text;
+    s+="0\nTEXT\n8\n"+lay+`\n10\n${t.p[0]}\n20\n${t.p[1]}\n40\n${t.h.toFixed(2)}\n1\n${t.v}\n72\n1\n11\n${t.p[0]}\n21\n${t.p[1]}\n`;
+    return s;
   }
   function toDXF(state){
     const prims=buildPrimitives(state);
@@ -1020,6 +1279,7 @@ const CadCore = (function(){
     return {
       name:state.docName, units:state.units, title_block:!!state.titleBlock,
       tb:state.tb||{}, hidden:state.hidden||{},
+      views:!!state.views, iso:!!state.iso,
       parts:state.parts.map(p=>({
         type:p.type,
         ...(p.type==="flange"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id,boltCircle:p.boltCircle,boltR:p.boltR,nBolts:p.nBolts}:{}),
@@ -1034,13 +1294,14 @@ const CadCore = (function(){
         ...(p.type==="bearing"?{cx:p.cx,cy:p.cy,d:p.d,D:p.D,B:p.thick}:{}),
         ...(p.type==="pin"?{cx:p.cx,cy:p.cy,d:p.d,l:p.l}:{}),
         thick:p.thick, out2d:p.out2d!==false, out3d:p.out3d===true, autoDim:!!p.autoDim, rot:p.rot||0, qty:p.qty||1,
+        mirror:p.mirror||"",
         mat:p.mat||"", _name:p._name
       }))
     };
   }
 
   // ---------- 体积 / 表面积 / SVG ----------
-  const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Dim:"#0d9488",Text:"#c026d3",Frame:"#1f2329"};
+  const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#1f2329"};
   function geomBBox(prims){
     let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
     const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
@@ -1051,11 +1312,9 @@ const CadCore = (function(){
       else if(p.kind==="polyline"){p.points.forEach(pt=>acc(pt[0],pt[1]));}
       else if(p.kind==="point"){acc(p.p[0],p.p[1]);}
       else if(p.kind==="text"){acc(p.p[0],p.p[1]);}
-      else if(p.kind==="dim"){acc(p.p1[0],p.p1[1]);acc(p.p2[0],p.p2[1]);acc(p.meas[0],p.meas[1]);
-        const ang=(p.angle||0)*D2R,perp=[-Math.sin(ang),Math.cos(ang)];
-        const off=(p.meas[0]-p.p1[0])*perp[0]+(p.meas[1]-p.p1[1])*perp[1];
-        acc(p.p1[0]+perp[0]*(off+4),p.p1[1]+perp[1]*(off+4));
-        acc(p.p2[0]+perp[0]*(off+4),p.p2[1]+perp[1]*(off+4));}
+      else if(p.kind==="dim"){const g=dimGeom(p);
+        for(const [a,b] of g.lines){acc(a[0],a[1]);acc(b[0],b[1]);}
+        acc(g.text.p[0],g.text.p[1]);}
     });
     if(minX>maxX){minX=0;maxX=1;minY=0;maxY=1;}
     return {minX,minY,maxX,maxY};
@@ -1101,18 +1360,133 @@ const CadCore = (function(){
         body+=p.closed?`<polygon points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"/>`
                        :`<polyline points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
       else if(p.kind==="text"){const a=map(p.p[0],p.p[1]);const anc=p.align==="start"?"start":p.align==="end"?"end":"middle";body+=`<text x="${a[0]}" y="${a[1]}" font-size="12" fill="${c}" text-anchor="${anc}" dominant-baseline="middle">${disp(p.value)}</text>`;}
-      else if(p.kind==="dim"){const [x1,y1]=p.p1,[x2,y2]=p.p2,ang=(p.angle||0)*D2R;
-        const dir=[Math.cos(ang),Math.sin(ang)],perp=[-Math.sin(ang),Math.cos(ang)];
-        const off=(p.meas[0]-x1)*perp[0]+(p.meas[1]-y1)*perp[1];
-        const d1=map(x1+perp[0]*off,y1+perp[1]*off),d2=map(x2+perp[0]*off,y2+perp[1]*off);
-        const A=map(x1,y1),B=map(x2,y2);
-        body+=`<line x1="${A[0]}" y1="${A[1]}" x2="${d1[0]}" y2="${d1[1]}" stroke="${c}" stroke-width="1"/>`;
-        body+=`<line x1="${B[0]}" y1="${B[1]}" x2="${d2[0]}" y2="${d2[1]}" stroke="${c}" stroke-width="1"/>`;
-        body+=`<line x1="${d1[0]}" y1="${d1[1]}" x2="${d2[0]}" y2="${d2[1]}" stroke="${c}" stroke-width="1"/>`;
-        const mid=[(d1[0]+d2[0])/2,(d1[1]+d2[1])/2];
-        body+=`<text x="${mid[0]}" y="${mid[1]}" font-size="12" fill="${c}" text-anchor="middle" dominant-baseline="middle">${disp(p.text!=null?p.text:Math.round(Math.hypot(d2[0]-d1[0],d2[1]-d1[1])))}</text>`;}
+      else if(p.kind==="dim"){const g=dimGeom(p);
+        for(const [a,b] of g.lines){const A=map(a[0],a[1]),B=map(b[0],b[1]);
+          body+=`<line x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}" stroke="${c}" stroke-width="1"/>`;}
+        const t=map(g.text.p[0],g.text.p[1]);
+        body+=`<text x="${t[0]}" y="${t[1]}" font-size="${Math.max(9,g.text.h).toFixed(1)}" fill="${c}" text-anchor="middle" dominant-baseline="middle">${disp(g.text.v)}</text>`;}
     });
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${W.toFixed(1)}" height="${H.toFixed(1)}" viewBox="0 0 ${W.toFixed(1)} ${H.toFixed(1)}">\n<rect x="0" y="0" width="${W.toFixed(1)}" height="${H.toFixed(1)}" fill="#ffffff"/>\n${body}\n</svg>\n`;
+  }
+
+  // ---------- G-code（CNC 铣削 / 激光切割） ----------
+  // 从 2D 图元按轮廓输出：圆 / 弧 → G2/G3（I/J 为起点到圆心的增量），直线 / 折线 → G1。
+  // 统一 G21（毫米）G90（绝对）G17（XY 平面）；激光用 M3/M5 开关光，铣削用 M3/M5 开关主轴。
+  const GCODE_DEF={mode:"laser",safeZ:5,cutZ:-1,feed:300,plunge:100,power:800,arcs:true,layers:["Part","Holes"]};
+
+  // 把图元拆成「基本段」（直线段 / 圆弧段）。
+  // 圆角板的轮廓是「8 段直线 + 4 段圆弧」拼出来的，不拆开就没法作为闭环加工。
+  function gcodeSegs(prims,layers){
+    const keep=new Set(layers&&layers.length?layers:GCODE_DEF.layers);
+    const segs=[];
+    const L=(a,b)=>segs.push({t:"line",a,b});
+    for(const p of prims){
+      if(!keep.has(p.layer))continue;
+      if(p.kind==="line") L(p.p1,p.p2);
+      else if(p.kind==="polyline"){
+        const q=p.points;
+        for(let i=0;i<q.length-1;i++)L(q[i],q[i+1]);
+        const last=q[q.length-1],first=q[0];
+        if(p.closed&&Math.hypot(last[0]-first[0],last[1]-first[1])>1e-9)L(last,first);
+      } else if(p.kind==="circle"){
+        const [cx,cy]=p.center,r=p.radius,s=[cx+r,cy],m=[cx-r,cy];
+        // 整圆拆两段 180°：不少控制器不接受「起点=终点」的单段圆弧
+        segs.push({t:"arc",a:s,b:m,i:-r,j:0,ccw:true});
+        segs.push({t:"arc",a:m,b:s,i:r,j:0,ccw:true});
+      } else if(p.kind==="arc"){
+        const [cx,cy]=p.center,r=p.radius,a1=p.a1*D2R,a2=p.a2*D2R;
+        const s=[cx+r*Math.cos(a1),cy+r*Math.sin(a1)];
+        const e=[cx+r*Math.cos(a2),cy+r*Math.sin(a2)];
+        // I/J 是「起点 → 圆心」的增量（不是圆心减起点），写反会让控制器把圆弧画到镜像位置
+        segs.push({t:"arc",a:s,b:e,i:cx-s[0],j:cy-s[1],ccw:true});
+      }
+    }
+    return segs;
+  }
+  // 端点串链：把基本段按「首尾相接」拼成连续路径，能闭合的标记为闭环。
+  // 贪心即可 —— 一张机械图纸的段数在几百量级，O(n²) 完全够用。
+  function chainSegs(segs){
+    const TOL=1e-6;
+    const eq=(p,q)=>Math.abs(p[0]-q[0])<TOL&&Math.abs(p[1]-q[1])<TOL;
+    const used=new Array(segs.length).fill(false);
+    const paths=[];
+    for(let i=0;i<segs.length;i++){
+      if(used[i])continue;
+      used[i]=true;
+      const path={start:segs[i].a,segs:[segs[i]],closed:false};
+      let cur=segs[i].b,grew=true;
+      while(grew){
+        grew=false;
+        for(let j=0;j<segs.length;j++){
+          if(used[j]||!eq(segs[j].a,cur))continue;
+          used[j]=true;path.segs.push(segs[j]);cur=segs[j].b;grew=true;break;
+        }
+      }
+      if(path.segs.length>1&&eq(cur,path.start))path.closed=true;
+      paths.push(path);
+    }
+    return paths;
+  }
+  // 圆弧离散（arcs=false 时用；也用于估算周长）
+  function arcPts(s,e,i,j,ccw){
+    const cx=s[0]+i,cy=s[1]+j,r=Math.hypot(i,j);
+    if(!(r>1e-9))return [e];
+    const a0=Math.atan2(s[1]-cy,s[0]-cx);
+    let d=Math.atan2(e[1]-cy,e[0]-cx)-a0;
+    if(ccw){while(d<=0)d+=2*Math.PI;}else{while(d>=0)d-=2*Math.PI;}
+    const n=Math.max(2,Math.ceil(Math.abs(d)/(5*D2R))),pts=[];
+    for(let k=1;k<=n;k++){const a=a0+d*k/n;pts.push([cx+r*Math.cos(a),cy+r*Math.sin(a)]);}
+    return pts;
+  }
+  const _g3=v=>{const s=(+v+0).toFixed(3);return s.replace(/\.?0+$/,"")||"0";};   // +0 顺带把 -0 归零
+  function toGCode(state,opts){
+    const o=Object.assign({},GCODE_DEF,opts||{});
+    const prims=buildPrimitives(state);
+    const paths=chainSegs(gcodeSegs(prims,o.layers));
+    if(!paths.length)return {code:null,n:0,segs:0};
+    const F=_g3,XY=p=>`X${F(p[0])} Y${F(p[1])}`;
+    let nSeg=0,perim=0;
+    for(const p of paths)for(const s of p.segs){
+      nSeg++;
+      if(s.t==="line")perim+=Math.hypot(s.b[0]-s.a[0],s.b[1]-s.a[1]);
+      else perim+=Math.hypot(s.i,s.j)*Math.abs((()=>{
+        let d=Math.atan2(s.b[1]-(s.a[1]+s.j),s.b[0]-(s.a[0]+s.i))-Math.atan2(-s.j,-s.i);
+        if(s.ccw){while(d<=0)d+=2*Math.PI;}else{while(d>=0)d-=2*Math.PI;}return d;})());
+    }
+    const laser=o.mode!=="laser";
+    const L=[];
+    L.push("; CAD 工作台 · G-code 输出");
+    L.push("; 模式 "+(laser?"CNC 铣削":"激光切割")+" · 加工图层 "+o.layers.join("/"));
+    L.push("; 轮廓 "+paths.length+" 条 · 段 "+nSeg+" · 周长约 "+F(perim)+" mm");
+    L.push("G21 ; 毫米");L.push("G90 ; 绝对坐标");L.push("G17 ; XY 平面");
+    L.push("G0 Z"+F(o.safeZ));
+    L.push("G0 X0 Y0");
+    paths.forEach((p,pi)=>{
+      const closed=p.closed;
+      L.push("");
+      L.push(`; --- 轮廓 ${pi+1}（${closed?"闭环":"开环"}，${p.segs.length} 段） ---`);
+      L.push("G0 "+XY(p.start));
+      if(laser) L.push("G1 Z"+F(o.cutZ)+" F"+F(o.plunge));
+      else L.push("M3 S"+F(o.power));
+      let first=true;
+      for(const s of p.segs){
+        if(s.t==="line") L.push("G1 "+XY(s.b)+" F"+F(o.feed));
+        else if(o.arcs){
+          L.push((s.ccw?"G3 ":"G2 ")+XY(s.b)+" I"+F(s.i)+" J"+F(s.j)+" F"+F(o.feed));
+        } else {
+          for(const q of arcPts(s.a,s.b,s.i,s.j,s.ccw))L.push("G1 "+XY(q)+" F"+F(o.feed));
+        }
+        first=false;
+      }
+      if(laser) L.push("G0 Z"+F(o.safeZ));
+      else L.push("M5");
+    });
+    L.push("");
+    L.push("G0 Z"+F(o.safeZ));
+    L.push("G0 X0 Y0");
+    L.push("M5 ; 关光 / 主轴停");
+    L.push("M30 ; 程序结束");
+    return {code:L.join("\n")+"\n",n:paths.length,segs:nSeg,perim:perim,closed:paths.filter(p=>p.closed).length};
   }
 
   // ---------- STEP advanced_brep（解析曲面：平面 / 圆柱 / 圆锥） ----------
@@ -1231,7 +1605,7 @@ const CadCore = (function(){
     return [s,faceIds.length];
   }
 
-  return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP};
+  return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP,threeViews,meshEdges,projEdges,toGCode,dimGeom,gcodeSegs,chainSegs,autoDims,mirrorPrims,partToPrimitives,viewInfo:_viewInfo};
 })();
 
 /* =========================================================================
@@ -1420,6 +1794,7 @@ const CadCore = (function(){
       </div>
       ${(p.out3d===true&&THICK_TYPES[p.type])?(p.type==="cone"?num("高度 h","thick",p.thick):p.type==="bearing"?num("宽度 B","thick",p.thick):num("厚度 thick","thick",p.thick)):""}
       ${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}${num("数量","qty",p.qty||1)}
+      ${sel("镜像","mirror",p.mirror||"",[{v:"",t:"不镜像"},{v:"x",t:"左右翻转 X"},{v:"y",t:"上下翻转 Y"}])}
       ${sel("材料","mat",p.mat||"",MAT_OPTS)}
     `;
     partForm.querySelectorAll("input,select").forEach(inp=>{
@@ -1431,7 +1806,20 @@ const CadCore = (function(){
         else if(k==="_name"){p._name=inp.value;}
         else if(k==="mat"){p.mat=inp.value;}
         else if(k==="qty"){p[k]=Math.max(1,Math.round(+inp.value||1));}
-        else {p[k]=inp.value===""?0:Number(inp.value);}
+        else if(inp.tagName==="SELECT"){
+          // 下拉框可以承载字符串枚举（如 mirror 的 ""/x/y）。这里不能一律 Number()：
+          // Number("x") 是 NaN，会把 mirror 写成 NaN 从而永远匹配不上 "x"/"y"。
+          const v=inp.value;
+          p[k]=(v!==""&&isFinite(v))?Number(v):v;
+        }
+        else {
+          const v=inp.value===""?0:Number(inp.value);
+          const keys=posKeys(p);
+          if((p.type==="plate"||p.type==="bracket")&&(k===keys[0]||k===keys[1])){
+            // 直接改 x / y 时也要把孔位一起平移，否则改定位会把孔留在原地
+            movePartTo(p, k===keys[0]?v:(+p[keys[0]]||0), k===keys[1]?v:(+p[keys[1]]||0));
+          } else p[k]=v;
+        }
         commitDebounced();
         draw();
         // 更新列表标签中的 2D/3D
@@ -1529,8 +1917,8 @@ const CadCore = (function(){
   }
 
   // 图例即图层开关：点击隐藏 / 显示该图层（Part / Holes / Center / Dim / Frame …）
-  const LAYER_ORDER=["Part","Holes","Center","Hidden","Dim","Text","Frame"];
-  const LAYER_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",Text:"#c026d3",Frame:"#5b6472"};
+  const LAYER_ORDER=["Part","Holes","Center","Hidden","Dim","View","Text","Frame"];
+  const LAYER_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#5b6472"};
   function updateLayerUI(COL,prims){
     if(!legend)return;
     const hid=state.hidden||{};
@@ -1556,6 +1944,22 @@ const CadCore = (function(){
   // ---------- 2D 交互辅助：位置键 / 栅格吸附 / 命中测试 ----------
   // 位置键：板 / 支架用 x,y（左下角），其余零件用 cx,cy（中心）——与 partCenter 一致
   const posKeys=p=>(p.type==="plate"||p.type==="bracket")?["x","y"]:["cx","cy"];
+  // 板 / 支架的孔位（p.holes[].cx/.cy）用的是绝对坐标，而零件自身由 x,y 定位；
+  // 法兰 / 齿轮等零件的孔是由 boltCircle / 中心派生出来的，跟着零件走。
+  // 所以移动板件时必须把孔一起平移，否则拖动只会挪走外框、孔留在原地（2D 与 3D 同时错位）。
+  function shiftHoles(p,dx,dy){
+    if(!dx&&!dy)return;
+    if(p.type!=="plate"&&p.type!=="bracket")return;
+    if(!Array.isArray(p.holes)||!p.holes.length)return;
+    p.holes=p.holes.map(o=>Object.assign({},o,{cx:r4((+o.cx||0)+dx),cy:r4((+o.cy||0)+dy)}));
+  }
+  // 把零件移到 (nx,ny)：同时平移孔位，保证「孔随零件走」
+  function movePartTo(p,nx,ny){
+    const keys=posKeys(p);
+    const dx=(+nx||0)-(+p[keys[0]]||0), dy=(+ny||0)-(+p[keys[1]]||0);
+    p[keys[0]]=nx;p[keys[1]]=ny;
+    shiftHoles(p,dx,dy);
+  }
   // 栅格步长取「整数级」数列（1/2/5/10 ×10ⁿ），屏幕上约 26px 一格，与背景网格同量级
   function gridStep(scale){
     const target=26/Math.max(scale,1e-9);
@@ -1586,12 +1990,8 @@ const CadCore = (function(){
           segs.push([[c[0]+r*Math.cos(b0),c[1]-r*Math.sin(b0)],
                      [c[0]+r*Math.cos(b1),c[1]-r*Math.sin(b1)],p._pid]);}
       } else if(p.kind==="dim"){
-        const ang=(p.angle||0)*D2R,perp=[-Math.sin(ang),Math.cos(ang)];
-        const off=(p.meas[0]-p.p1[0])*perp[0]+(p.meas[1]-p.p1[1])*perp[1];
-        const d1=[p.p1[0]+perp[0]*off,p.p1[1]+perp[1]*off],d2=[p.p2[0]+perp[0]*off,p.p2[1]+perp[1]*off];
-        segs.push([tf(...d1),tf(...d2),p._pid]);     // 尺寸线
-        segs.push([tf(...p.p1),tf(...d1),p._pid]);   // 延伸线
-        segs.push([tf(...p.p2),tf(...d2),p._pid]);
+        // 统一走 dimGeom：线性 / 半径 / 直径 / 角度四种样式的可见线段都能被命中
+        for(const [a,b] of CadCore.dimGeom(p).lines)segs.push([tf(a[0],a[1]),tf(b[0],b[1]),p._pid]);
       }
     }
     return segs;
@@ -1599,6 +1999,30 @@ const CadCore = (function(){
   const distSeg=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],L=dx*dx+dy*dy;
     let t=L?((p[0]-a[0])*dx+(p[1]-a[1])*dy)/L:0;t=t<0?0:t>1?1:t;
     return Math.hypot(p[0]-(a[0]+t*dx),p[1]-(a[1]+t*dy));};
+  // 对象捕捉候选点：从已渲染图元提取端点 / 中点 / 圆心 / 象限点。
+  // 直接用渲染结果（而不是重新算几何）才能自动带上旋转与装配爆炸的位移。
+  function primSnapPoints(prims){
+    const pts=[];
+    for(const pr of prims){
+      if(pr.kind==="line"){
+        pts.push(pr.p1,pr.p2,[(pr.p1[0]+pr.p2[0])/2,(pr.p1[1]+pr.p2[1])/2]);
+      } else if(pr.kind==="polyline"){
+        const q=pr.points;
+        for(let i=0;i<q.length;i++){
+          pts.push(q[i]);
+          const nx=q[(i+1)%q.length];
+          if(pr.closed||i<q.length-1)pts.push([(q[i][0]+nx[0])/2,(q[i][1]+nx[1])/2]);
+        }
+      } else if(pr.kind==="circle"){
+        const [cx,cy]=pr.center,r=pr.radius;
+        pts.push([cx,cy],[cx+r,cy],[cx-r,cy],[cx,cy+r],[cx,cy-r]);
+      } else if(pr.kind==="arc"){
+        const [cx,cy]=pr.center,r=pr.radius,a1=pr.a1*D2R,a2=pr.a2*D2R;
+        pts.push([cx,cy],[cx+r*Math.cos(a1),cy+r*Math.sin(a1)],[cx+r*Math.cos(a2),cy+r*Math.sin(a2)]);
+      }
+    }
+    return pts;
+  }
   // 返回屏幕距离最近且在 tol 像素内的零件 id
   function hitPart(prims,px,py,scale,W,H,tol){
     let best=tol,pid=null;
@@ -1657,12 +2081,9 @@ const CadCore = (function(){
       else if(p.kind==="polyline"){p.points.forEach(pt=>acc(...pt));}
       else if(p.kind==="point"){acc(...p.p);}
       else if(p.kind==="text"){acc(p.p[0],p.p[1]);}
-      else if(p.kind==="dim"){acc(...p.p1);acc(...p.p2);acc(...p.meas);
-        // 延伸线端
-        const ang=(p.angle||0)*D2R,perp=[-Math.sin(ang),Math.cos(ang)];
-        const off=(p.meas[0]-p.p1[0])*perp[0]+(p.meas[1]-p.p1[1])*perp[1];
-        acc(p.p1[0]+perp[0]*(off+4),p.p1[1]+perp[1]*(off+4));
-        acc(p.p2[0]+perp[0]*(off+4),p.p2[1]+perp[1]*(off+4));
+      else if(p.kind==="dim"){const g=CadCore.dimGeom(p);
+        for(const [a,b] of g.lines){acc(a[0],a[1]);acc(b[0],b[1]);}
+        acc(g.text.p[0],g.text.p[1]);
       }
     });
     const pad=20,bw=Math.max(maxX-minX,1),bh=Math.max(maxY-minY,1);
@@ -1674,8 +2095,8 @@ const CadCore = (function(){
     lastScale=scale;
     const tf=(x,y)=>[W/2+(x-view2d.cx0)*scale,H/2-(y-view2d.cy0)*scale];
     const dark=document.body.classList.contains("theme-dark");
-    const COL=dark?{Part:"#e6e8eb",Holes:"#ff6b6e",Center:"#ffd43b",Hidden:"#69db7c",Dim:"#2dd4bf",Text:"#e879f9",Frame:"#c7ccd4"}:
-                   {Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",Text:"#c026d3",Frame:"#5b6472"};
+    const COL=dark?{Part:"#e6e8eb",Holes:"#ff6b6e",Center:"#ffd43b",Hidden:"#69db7c",Dim:"#2dd4bf",View:"#60a5fa",Text:"#e879f9",Frame:"#c7ccd4"}:
+                   {Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#5b6472"};
     const colOf=l=>COL[l]||"#555";
     ctx.lineWidth=1.4;ctx.font="12px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";
     const disp=v=>String(v).replace(/%%C/g,"⌀").replace(/%%D/g,"°").replace(/%%P/g,"±");
@@ -1693,29 +2114,32 @@ const CadCore = (function(){
         ctx.textAlign=p.align==="start"?"left":p.align==="end"?"right":"center";
         ctx.fillText(disp(p.value),a[0],a[1]);ctx.textAlign="center";}
       else if(p.kind==="dim"){
-        const [x1,y1]=p.p1,[x2,y2]=p.p2,ang=(p.angle||0)*D2R;
-        const dir=[Math.cos(ang),Math.sin(ang)],perp=[-Math.sin(ang),Math.cos(ang)];
-        const off=(p.meas[0]-x1)*perp[0]+(p.meas[1]-y1)*perp[1];
-        const d1=[x1+perp[0]*off,y1+perp[1]*off],d2=[x2+perp[0]*off,y2+perp[1]*off];
-        const len=Math.hypot(d2[0]-d1[0],d2[1]-d1[1]);const th=Math.max(3,len*0.12);
-        const A=tf(x1,y1),B=tf(x2,y2),D1=tf(...d1),D2=tf(...d2);
-        const ex=perp[0]*3*scale,ey=-perp[1]*3*scale;
+        const g=CadCore.dimGeom(p);
+        ctx.strokeStyle=colOf("Dim");
         ctx.lineWidth=1;
-        ctx.beginPath();ctx.moveTo(A[0],A[1]);ctx.lineTo(D1[0]+ex,D1[1]+ey);ctx.moveTo(B[0],B[1]);ctx.lineTo(D2[0]+ex,D2[1]+ey);ctx.stroke();
-        ctx.beginPath();ctx.moveTo(D1[0],D1[1]);ctx.lineTo(D2[0],D2[1]);ctx.stroke();
-        const ah=th*0.5*scale;
         ctx.beginPath();
-        ctx.moveTo(D1[0],D1[1]);ctx.lineTo(D1[0]-dir[0]*ah-perp[0]*ah*0.7,D1[1]+dir[1]*ah-perp[1]*ah*0.7);
-        ctx.moveTo(D1[0],D1[1]);ctx.lineTo(D1[0]+dir[0]*ah-perp[0]*ah*0.7,D1[1]-dir[1]*ah-perp[1]*ah*0.7);
-        ctx.moveTo(D2[0],D2[1]);ctx.lineTo(D2[0]-dir[0]*ah+perp[0]*ah*0.7,D2[1]+dir[1]*ah+perp[1]*ah*0.7);
-        ctx.moveTo(D2[0],D2[1]);ctx.lineTo(D2[0]+dir[0]*ah+perp[0]*ah*0.7,D2[1]-dir[1]*ah+perp[1]*ah*0.7);
+        for(const [a,b] of g.lines){const A=tf(a[0],a[1]),B=tf(b[0],b[1]);ctx.moveTo(A[0],A[1]);ctx.lineTo(B[0],B[1]);}
         ctx.stroke();
-        ctx.fillStyle=colOf("Dim");const mid=t=>[(D1[0]+D2[0])/2,(D1[1]+D2[1])/2];const m=mid();
-        ctx.save();ctx.translate(m[0],m[1]);if(Math.abs(dir[0])<0.5)ctx.rotate(-Math.PI/2);
-        ctx.fillText(disp(p.text!=null?p.text:Math.round(len)),0,0);ctx.restore();
+        ctx.fillStyle=colOf("Dim");
+        const T=tf(g.text.p[0],g.text.p[1]);
+        ctx.save();ctx.translate(T[0],T[1]);
+        if(g.text.rot)ctx.rotate(-g.text.rot*D2R);
+        ctx.fillText(disp(g.text.v),0,0);
+        ctx.restore();
         ctx.lineWidth=1.4;
       }
     });
+    // 对象捕捉标记：命中的目标点用橙色圆圈 + 十字标出
+    if(move&&move.snapPt){
+      const S=tf(move.snapPt[0],move.snapPt[1]);
+      ctx.strokeStyle="#f59e0b";ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(S[0],S[1],5,0,7);ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(S[0]-9,S[1]);ctx.lineTo(S[0]+9,S[1]);
+      ctx.moveTo(S[0],S[1]-9);ctx.lineTo(S[0],S[1]+9);
+      ctx.stroke();
+      ctx.lineWidth=1.4;
+    }
     updateLayerUI(COL,prims);
     statHint.textContent=`零件 ${state.parts.length} · 图元 ${prims.length}`;
   }
@@ -1854,6 +2278,8 @@ const CadCore = (function(){
     state.tb=tb;
     state.hidden={};
     if(sp.hidden&&typeof sp.hidden==="object")for(const k in sp.hidden)if(sp.hidden[k])state.hidden[k]=true;
+    state.views=!!sp.views;
+    state.iso=!!sp.iso;
     state.parts=(sp.parts||[]).map(p=>{
       const np=defaultPart(p.type||"flange");
       // 只覆盖 spec 中真正给出的字段，避免把默认值写成 undefined
@@ -1885,13 +2311,15 @@ const CadCore = (function(){
     $("docName").value=state.docName;
     $("units").value=state.units;
     $("titleBlock").checked=!!state.titleBlock;
+    syncViewSel();
     const sl=$("explode");if(sl)sl.value=Math.round((state.explode||0)*100);
   }
 
   // ---------- 撤销 / 重做 ----------
   let hist=[],hi=-1,histTimer=null;
   const snapshot=()=>JSON.stringify({docName:state.docName,units:state.units,titleBlock:state.titleBlock,
-    explode:state.explode,tb:state.tb||{},hidden:state.hidden||{},parts:state.parts});
+    explode:state.explode,tb:state.tb||{},hidden:state.hidden||{},
+    views:!!state.views,iso:!!state.iso,parts:state.parts});
   // 工具栏按钮状态：栈底不可撤销、栈顶不可重做
   function updateUndoUI(){
     if(undoBtn)undoBtn.disabled=hi<=0;
@@ -1910,6 +2338,7 @@ const CadCore = (function(){
     state.docName=o.docName;state.units=o.units;state.titleBlock=o.titleBlock;
     state.explode=o.explode;state.parts=o.parts;
     state.tb=o.tb||defaultTb();state.hidden=o.hidden||{};
+    state.views=!!o.views;state.iso=!!o.iso;
     if(!state.parts.some(p=>p._id===selectedId))selectedId=state.parts[0]?state.parts[0]._id:null;
     syncHeader();render();updateUndoUI();
   }
@@ -1992,6 +2421,20 @@ const CadCore = (function(){
     toast(`单位已切换为 ${newU}，几何与标注已换算`);
   });
   $("titleBlock").addEventListener("change",e=>{state.titleBlock=e.target.checked;commit();draw();});
+  // 三视图 / 等轴测：三态下拉（无 / 三视图 / 三视图+等轴测），生成的是真实图元，同样进撤销栈
+  const viewSel=$("viewSel");
+  function syncViewSel(){
+    if(!viewSel)return;
+    viewSel.value=state.views?(state.iso?"three_iso":"three"):"none";
+  }
+  if(viewSel)viewSel.addEventListener("change",()=>{
+    const v=viewSel.value;
+    state.views=(v==="three"||v==="three_iso");
+    state.iso=(v==="three_iso");
+    commit();draw();
+  });
+  const osnapChk=$("osnapChk");
+  const osnapOn=()=>!(osnapChk&&!osnapChk.checked);
   $("themeBtn").addEventListener("click",()=>{
     const dark=document.body.classList.toggle("theme-dark");
     localStorage.setItem("cad-theme",dark?"dark":"light");
@@ -2124,6 +2567,65 @@ const CadCore = (function(){
     return "\ufeff"+lines.join("\n");
   }
   $("bomBtn").addEventListener("click",()=>{renderBom();$("bomMask").classList.add("show");});
+
+  // ---------- G-code 输出面板（CNC 铣削 / 激光切割） ----------
+  const GCODE_UI={mode:"laser",safeZ:5,cutZ:-1,feed:300,plunge:100,power:800,arcs:true,
+    layers:{Part:true,Holes:true,Center:false,Dim:false,View:false,Text:false,Frame:false}};
+  const gcodeOpts=()=>({mode:GCODE_UI.mode,safeZ:+GCODE_UI.safeZ,cutZ:+GCODE_UI.cutZ,
+    feed:+GCODE_UI.feed,plunge:+GCODE_UI.plunge,power:+GCODE_UI.power,arcs:!!GCODE_UI.arcs,
+    layers:Object.keys(GCODE_UI.layers).filter(k=>GCODE_UI.layers[k])});
+  let gcodeOut=null;
+  function updateGcodePreview(){
+    gcodeOut=CadCore.toGCode(state,gcodeOpts());
+    const code=(gcodeOut&&gcodeOut.code)||"";
+    const ta=$("gcodeCode");
+    if(ta)ta.value=code||"; 所选图层没有可加工的图元";
+    const st=$("gcodeStat");if(!st)return;
+    st.textContent=code
+      ? `轮廓 ${gcodeOut.n} 条（闭环 ${gcodeOut.closed}）· 段 ${gcodeOut.segs} · 周长约 ${gcodeOut.perim.toFixed(1)} mm`
+      : "所选图层没有可加工的图元";
+  }
+  function renderGcodeForm(){
+    const LAY=["Part","Holes","Center","Dim","View","Text","Frame"];
+    $("gcodeForm").innerHTML=`
+      <div class="row"><label>模式</label><select id="gcMode">
+        <option value="laser"${GCODE_UI.mode==="laser"?" selected":""}>激光切割（M3/M5 开关光）</option>
+        <option value="mill"${GCODE_UI.mode==="mill"?" selected":""}>CNC 铣削（下刀 / 抬刀）</option>
+      </select></div>
+      <div class="row"><label>安全高度 Z</label><input type="number" id="gcSafe" value="${GCODE_UI.safeZ}" step="0.5"></div>
+      <div class="row"><label>切割深度 Z</label><input type="number" id="gcCut" value="${GCODE_UI.cutZ}" step="0.5"></div>
+      <div class="row"><label>进给 F</label><input type="number" id="gcFeed" value="${GCODE_UI.feed}" step="10"></div>
+      <div class="row"><label>下刀 F</label><input type="number" id="gcPlunge" value="${GCODE_UI.plunge}" step="10"></div>
+      <div class="row"><label>功率 / 转速 S</label><input type="number" id="gcPower" value="${GCODE_UI.power}" step="10"></div>
+      <div class="row"><label>圆弧输出</label><select id="gcArcs">
+        <option value="1"${GCODE_UI.arcs?" selected":""}>G2 / G3 圆弧指令</option>
+        <option value="0"${!GCODE_UI.arcs?" selected":""}>离散为直线段</option>
+      </select></div>
+      <div class="row wide-row" style="align-items:flex-start"><label>加工图层</label>
+        <div class="checks" style="flex:1">${LAY.map(k=>
+          `<label class="check"><input type="checkbox" data-gcl="${k}"${GCODE_UI.layers[k]?" checked":""}> ${k}</label>`).join("")}</div>
+      </div>`;
+    const bindN=(id,key)=>{const el=$(id);if(el)el.addEventListener("input",()=>{GCODE_UI[key]=Number(el.value)||0;updateGcodePreview();});};
+    bindN("gcSafe","safeZ");bindN("gcCut","cutZ");
+    bindN("gcFeed","feed");bindN("gcPlunge","plunge");bindN("gcPower","power");
+    $("gcMode").addEventListener("change",()=>{GCODE_UI.mode=$("gcMode").value;updateGcodePreview();});
+    $("gcArcs").addEventListener("change",()=>{GCODE_UI.arcs=$("gcArcs").value==="1";updateGcodePreview();});
+    $("gcodeForm").querySelectorAll("[data-gcl]").forEach(el=>{
+      el.addEventListener("change",()=>{GCODE_UI.layers[el.dataset.gcl]=el.checked;updateGcodePreview();});
+    });
+    updateGcodePreview();
+  }
+  $("gcodeBtn").addEventListener("click",()=>{renderGcodeForm();$("gcodeMask").classList.add("show");});
+  $("gcodeClose").addEventListener("click",()=>$("gcodeMask").classList.remove("show"));
+  $("gcodeDl").addEventListener("click",()=>{
+    if(!gcodeOut||!gcodeOut.code){toast("没有可输出的 G-code");return;}
+    download((state.docName||"part")+".nc",gcodeOut.code,"text/plain");
+    toast(`已生成 G-code（${gcodeOut.n} 条轮廓）`);
+  });
+  $("gcodeCopy").addEventListener("click",()=>{
+    if(!gcodeOut||!gcodeOut.code){toast("没有可输出的 G-code");return;}
+    navigator.clipboard.writeText(gcodeOut.code).then(()=>toast("G-code 已复制"),()=>toast("复制失败"));
+  });
   $("bomClose").addEventListener("click",()=>$("bomMask").classList.remove("show"));
   $("bomMat").addEventListener("change",renderBom);
   $("bomCsv").addEventListener("click",()=>{download((state.docName||"bom")+"_BOM.csv",bomCsv(),"text/csv;charset=utf-8");toast("已导出 BOM CSV");});
@@ -2239,7 +2741,11 @@ const CadCore = (function(){
         if(state.explode){state.explode=0;const sl=$("explode");if(sl)sl.value=0;toast("已关闭装配爆炸，便于拖动");}
         view2d.auto=false;                          // 冻结视图，否则每帧重新适应会「拖不动」
         const keys=posKeys(p),[mx,my]=toModel(e.clientX,e.clientY);
-        move={pid,keys,orig:[+p[keys[0]]||0,+p[keys[1]]||0],from:[mx,my],moved:false};
+        // 捕捉候选必须在 render() 重建几何之前抓一份，且带上旋转 / 爆炸位移
+        const ownPts=primSnapPoints(lastPrims.filter(q=>q._pid===pid));
+        const tgtPts=primSnapPoints(lastPrims.filter(q=>q._pid&&q._pid!==pid));
+        move={pid,keys,orig:[+p[keys[0]]||0,+p[keys[1]]||0],from:[mx,my],moved:false,
+          own:ownPts,targets:tgtPts,snapPt:null};
         selectedId=pid;render();cv.classList.add("movable");
         e.preventDefault();return;
       }
@@ -2255,11 +2761,33 @@ const CadCore = (function(){
       const p=state.parts.find(q=>q._id===move.pid);
       if(!p){endMove();return;}
       const [mx,my]=toModel(e.clientX,e.clientY);
-      const step=(snapOn()&&!e.shiftKey)?gridStep(view2d.k>0?view2d.k:1):0;
-      const nx=r4(snapTo(move.orig[0]+(mx-move.from[0]),step));
-      const ny=r4(snapTo(move.orig[1]+(my-move.from[1]),step));
+      let nx=r4(move.orig[0]+(mx-move.from[0]));
+      let ny=r4(move.orig[1]+(my-move.from[1]));
+      move.snapPt=null;
+      if(snapOn()&&!e.shiftKey){
+        // 对象捕捉优先于栅格：先把被拖零件的特征点对齐到其他零件的特征点，
+        // 没命中候选时才回落到栅格吸附。用包围盒粗筛，省掉大部分 hypot。
+        const tol=12/(view2d.k>0?view2d.k:1);
+        let best=null;
+        if(osnapOn()){
+          for(const a of move.own){
+            const ax=a[0]+(nx-move.orig[0]), ay=a[1]+(ny-move.orig[1]);
+            for(const b of move.targets){
+              const dx=b[0]-ax, dy=b[1]-ay;
+              if(dx>tol||dx<-tol||dy>tol||dy<-tol)continue;
+              const d=Math.hypot(dx,dy);
+              if(d<tol&&(!best||d<best.d))best={d,dx,dy,pt:b};
+            }
+          }
+        }
+        if(best){nx=r4(nx+best.dx);ny=r4(ny+best.dy);move.snapPt=best.pt;}
+        else{
+          const step=gridStep(view2d.k>0?view2d.k:1);
+          nx=r4(snapTo(nx,step));ny=r4(snapTo(ny,step));
+        }
+      }
       if(nx!==p[move.keys[0]]||ny!==p[move.keys[1]])move.moved=true;
-      p[move.keys[0]]=nx;p[move.keys[1]]=ny;
+      movePartTo(p,nx,ny);                            // 板件的孔位随零件一起平移
       syncPosInputs(p);setCoordHint(nx,ny);
       draw();commitDebounced();
       return;
@@ -2374,7 +2902,22 @@ const CadCore = (function(){
     histInfo:()=>({len:hist.length,hi}),
     state:()=>state,
     setState:s=>{state=s;},
+    render,draw,
     view:()=>({view2d,view3d,scale:lastScale,tab:activeTab}),
+    // 本轮新增功能的测试钩子
+    toGCode:opts=>CadCore.toGCode(state,opts),
+    threeViews:opts=>CadCore.threeViews(state,opts),
+    viewLayout:()=>({...CadCore.viewInfo}),
+    mesh:()=>tris3d(),
+    dimGeom:p=>CadCore.dimGeom(p),
+    autoDims:p=>CadCore.autoDims(p),
+    mirrorPrims:(prims,part)=>CadCore.mirrorPrims(prims,part||state.parts[0]),
+    partSnapPoints:prims=>primSnapPoints(prims||lastPrims),
+    snapMarker:()=>move?move.snapPt:null,
+    setViews:v=>{state.views=!!v;syncViewSel();},
+    setIso:v=>{state.iso=!!v;syncViewSel();},
+    osnapOn,
+    setOsnap:v=>{if(osnapChk)osnapChk.checked=!!v;},
     // 3D 可见面集合（已做背面剔除 / 退化面剔除 / 远近排序），供渲染回归测试使用
     viewFaces:(W,H)=>viewFaces(tris3d().tris,W||1080,H||720,
       document.body.classList.contains("theme-dark"),tris3d().solidOf),
