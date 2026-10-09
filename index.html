@@ -95,8 +95,8 @@ header input[type=text]:focus,header select:focus{outline:none;border-color:var(
 main{flex:1;display:flex;min-height:0}
 aside{width:330px;min-width:300px;background:var(--panel);border-right:1px solid var(--line);
   display:flex;flex-direction:column;overflow:hidden}
-.aside-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line-2)}
-.aside-head .title{font-weight:700;font-size:13.5px}
+.aside-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line-2);flex-wrap:wrap;row-gap:8px}
+.aside-head .title{font-weight:700;font-size:13.5px;white-space:nowrap;flex:none}
 .type-pick{font:inherit;font-size:12px;padding:5px 8px;border:1px solid var(--line);border-radius:var(--r-sm);
   background:var(--panel-2);color:var(--ink)}
 .type-pick:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
@@ -147,7 +147,7 @@ aside{width:330px;min-width:300px;background:var(--panel);border-right:1px solid
 
 /* ===================== Preview ===================== */
 section.preview{flex:1;display:flex;flex-direction:column;min-width:0}
-.preview-bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+.preview-bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap;row-gap:8px}
 .seg{display:inline-flex;background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:3px}
 .tab{padding:5px 16px;border-radius:5px;cursor:pointer;font-size:12.5px;color:var(--ink-2);font-weight:500;transition:.12s}
 .tab:hover{color:var(--ink)}
@@ -156,6 +156,10 @@ section.preview{flex:1;display:flex;flex-direction:column;min-width:0}
 .explode{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2)}
 .explode label{color:var(--muted);font-size:11px}
 .explode input[type=range]{width:120px;accent-color:var(--accent)}
+.view-hint{font-size:11px;color:var(--muted);white-space:nowrap}
+canvas{cursor:grab;touch-action:none}
+canvas.dragging{cursor:grabbing}
+canvas.movable{cursor:move}
 
 /* ===================== Canvas ===================== */
 .canvas-wrap{flex:1;position:relative;background:
@@ -170,6 +174,15 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
   backdrop-filter:blur(6px);box-shadow:var(--shadow-sm)}
 .theme-dark .legend{background:rgba(28,32,38,.92);border-color:var(--line);color:var(--ink-2)}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+/* 光标坐标读数（右下角，CAD 习惯位置） */
+.coord{position:absolute;right:14px;bottom:14px;background:rgba(255,255,255,.92);border:1px solid var(--line);
+  border-radius:var(--r-sm);padding:6px 11px;font:11.5px/1.4 var(--mono);color:var(--ink-2);
+  font-variant-numeric:tabular-nums;backdrop-filter:blur(6px);box-shadow:var(--shadow-sm);
+  display:flex;gap:10px;align-items:center;white-space:nowrap;pointer-events:none}
+.theme-dark .coord{background:rgba(28,32,38,.92);border-color:var(--line);color:var(--ink-2)}
+.coord b{color:var(--ink);font-weight:600}
+.coord .snap-on{color:var(--accent-ink)}
+.btn[disabled]{opacity:.4;cursor:not-allowed}
 
 /* ===================== Export bar ===================== */
 .export-bar{display:flex;align-items:center;gap:8px;padding:11px 14px;border-top:1px solid var(--line);
@@ -197,6 +210,34 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 .bom-tbl input.qty{width:54px;font:inherit;font-size:12px;padding:4px 6px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel);color:var(--ink)}
 .bom-tbl input.qty:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
 
+/* ===================== 标准件库 ===================== */
+.lib{padding:8px 16px 16px;overflow:auto;max-height:62vh}
+.lib-cat{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:10px;
+  padding:10px 0;border-bottom:1px solid var(--line-2)}
+.lib-cat:last-child{border-bottom:none}
+.lib-name{font-size:12.5px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lib-size{font:inherit;font-size:12px;padding:5px 8px;border:1px solid var(--line);border-radius:var(--r-sm);
+  background:var(--panel-2);color:var(--ink);min-width:110px}
+.lib-size:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+
+/* ===================== 图层开关 / 孔阵列 ===================== */
+.legend [data-layer]{cursor:pointer;user-select:none}
+.legend [data-layer].off{opacity:.38;text-decoration:line-through}
+.array-box{margin-top:10px;padding:10px;background:var(--panel);border:1px solid var(--line-2);border-radius:var(--radius)}
+.array-head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);margin-bottom:8px}
+.array-head>span{white-space:nowrap;flex:none;font-weight:600;color:var(--ink)}
+.array-head select{font:inherit;font-size:12px;padding:4px 6px;border:1px solid var(--line);border-radius:var(--r-sm);
+  background:var(--panel-2);color:var(--ink)}
+.array-fields{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.array-fields label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--ink-2)}
+.array-fields input{padding:5px 6px;font-size:12px;width:100%;border:1px solid var(--line);
+  border-radius:var(--r-sm);background:var(--panel);color:var(--ink)}
+.array-fields[hidden]{display:none}
+.array-foot{display:flex;align-items:flex-end;gap:8px;margin-top:8px}
+.array-foot label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--ink-2);flex:1}
+.array-foot input{padding:5px 6px;font-size:12px;width:100%;border:1px solid var(--line);
+  border-radius:var(--r-sm);background:var(--panel);color:var(--ink)}
+
 /* ===================== Toast ===================== */
 .toast{position:fixed;left:50%;top:18px;transform:translateX(-50%) translateY(-8px);background:var(--ink);color:var(--panel);
   padding:9px 18px;border-radius:10px;font-size:13px;opacity:0;transition:.25s;z-index:30;pointer-events:none;box-shadow:var(--shadow)}
@@ -222,6 +263,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
     </select>
   </div>
   <label class="switch"><input type="checkbox" id="titleBlock"><span>标题栏</span></label>
+  <button class="btn sm" id="tbBtn" title="编辑标题栏内容（图号 / 材料 / 比例 / 设计）">✎ 栏内容</button>
   <button class="btn sm" id="themeBtn" title="切换浅色/暗色">🌙 暗色</button>
 </header>
 
@@ -259,6 +301,11 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
         <div class="tab" data-tab="3d">3D 预览</div>
       </div>
       <div class="spacer"></div>
+      <button class="btn sm" id="undoBtn" title="撤销 (Ctrl+Z)">⤺ 撤销</button>
+      <button class="btn sm" id="redoBtn" title="重做 (Ctrl+Shift+Z)">⤻ 重做</button>
+      <span class="view-hint" id="viewHint">滚轮缩放 · 拖拽平移</span>
+      <label class="switch" title="拖动零件时吸附到网格（按住 Shift 临时关闭）"><input type="checkbox" id="snapChk" checked><span>吸附</span></label>
+      <button class="btn sm" id="fitBtn" title="适应窗口">⤢ 适应</button>
       <div class="explode">
         <label>装配爆炸</label>
         <input type="range" id="explode" min="0" max="100" value="0">
@@ -269,6 +316,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
     <div class="canvas-wrap" id="canvasWrap">
       <canvas id="cv"></canvas>
       <div class="legend" id="legend"></div>
+      <div class="coord" id="coordHint"></div>
     </div>
     <div class="export-bar">
       <span class="export-label">导出</span>
@@ -286,10 +334,21 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <span class="spacer"></span>
       <button class="btn" id="importBtn">导入 JSON</button>
       <button class="btn ghost" id="demoBtn">载入示例</button>
+      <button class="btn ghost" id="newBtn" title="清空为空白图纸（可用 Ctrl+Z 撤销）">新建</button>
       <input type="file" id="fileInput" class="file-input" accept=".json,application/json">
     </div>
   </section>
 </main>
+
+<!-- 标题栏内容 -->
+<div class="modal-mask" id="tbMask">
+  <div class="modal" style="width:min(460px,92vw)">
+    <header><h1>标题栏内容</h1><div class="spacer" style="flex:1"></div>
+      <button class="btn sm" id="tbClose">关闭</button></header>
+    <div class="form" id="tbForm" style="padding:14px 16px"></div>
+    <div class="foot"><button class="btn primary" id="tbApply">应用</button></div>
+  </div>
+</div>
 
 <!-- 标准件库 -->
 <div class="modal-mask" id="libMask">
@@ -342,9 +401,16 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
  * CAD 工作台核心：移植自 cad-drawer 技能 (cad_model / gen_stl)
  * 纯前端、无外部依赖。几何与导出逻辑与 Python 版保持一致。
  * ========================================================================= */
+// 角度转弧度常量。CadCore 内部另有同名私有常量（遮蔽本值，行为不变）；
+// 此处为 UI 层（CadCore 之外）的描边/边界计算提供同一常量，
+// 修复 UI 层引用 D2R 时的 ReferenceError。
+const D2R = Math.PI/180;
+// 四舍五入到 1e-4，消除浮点误差（阵列孔坐标、单位换算等场景共用）
+const r4 = v => Math.round((+v||0)*1e4)/1e4;
+
 const CadCore = (function(){
   const D2R = Math.PI/180;
-  const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Dim:4,Text:6};
+  const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Dim:4,Text:6,Frame:7};
   const UNITS_MAP = {mm:4,cm:5,m:6,inch:1,in:1};
 
   // ---------- 2D 几何：spec -> primitives ----------
@@ -356,8 +422,20 @@ const CadCore = (function(){
     const P = (x,y)=>({kind:"point",p:[x,y],layer:"Part"});
     if(t==="plate"){
       const x=+part.x,y=+part.y,w=+part.w,h=+part.h;
-      const pts=[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]];
-      prims.push({kind:"polyline",points:pts,closed:true,layer});
+      const fr=Math.max(0,Math.min(+part.filletR||0,Math.min(w,h)/2));
+      if(fr>1e-6){
+        // 圆角矩形：4 条直线 + 4 段圆弧。这是 arc 图元唯一的真实生产者，
+        // DXF/SVG/画布三处渲染器与包围盒计算都会走到 arc 分支。
+        const pts=[[x+fr,y],[x+w-fr,y],[x+w,y+fr],[x+w,y+h-fr],
+                   [x+w-fr,y+h],[x+fr,y+h],[x,y+h-fr],[x,y+fr]];
+        prims.push({kind:"polyline",points:pts,closed:false,layer});
+        prims.push({kind:"arc",center:[x+w-fr,y+fr],radius:fr,a1:270,a2:360,layer});
+        prims.push({kind:"arc",center:[x+w-fr,y+h-fr],radius:fr,a1:0,a2:90,layer});
+        prims.push({kind:"arc",center:[x+fr,y+h-fr],radius:fr,a1:90,a2:180,layer});
+        prims.push({kind:"arc",center:[x+fr,y+fr],radius:fr,a1:180,a2:270,layer});
+      } else {
+        prims.push({kind:"polyline",points:[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]],closed:true,layer});
+      }
       (part.holes||[]).forEach(o=>prims.push({kind:"circle",center:[+o.cx,+o.cy],radius:+o.r,layer:holeLayer}));
       prims.push({kind:"line",p1:[x-6,y+h/2],p2:[x+w+6,y+h/2],layer:"Center"});
       prims.push({kind:"line",p1:[x+w/2,y-6],p2:[x+w/2,y+h+6],layer:"Center"});
@@ -403,7 +481,7 @@ const CadCore = (function(){
       prims.push({kind:"line",p1:[cx-R-6,cy],p2:[cx+R+6,cy],layer:"Center"});
     } else if(t==="bolt"){
       const cx=+part.cx,cy=+part.cy,s=+part.s,k=+part.k,d=+part.d,l=+part.l;
-      const hh=s,hw=s*0.82;
+      const hh=k,hw=s*0.82;
       prims.push({kind:"polyline",points:[[cx,cy-hw/2],[cx+hh,cy-hw/2],[cx+hh,cy+hw/2],[cx,cy+hw/2],[cx,cy-hw/2]],closed:true,layer});
       prims.push({kind:"polyline",points:[[cx+hh,cy-d/2],[cx+hh+l,cy-d/2],[cx+hh+l,cy+d/2],[cx+hh,cy+d/2],[cx+hh,cy-d/2]],closed:true,layer});
       prims.push({kind:"line",p1:[cx-6,cy],p2:[cx+hh+l+6,cy],layer:"Center"});
@@ -463,8 +541,9 @@ const CadCore = (function(){
       add([cx,cy-d/2],[cx,cy+d/2],90,[cx-d/2-18,cy],`%%C${d}`);
     } else if(t==="bolt"){
       const cx=+part.cx,cy=+part.cy,s=+part.s,k=+part.k,d=+part.d,l=+part.l;
-      add([cx,cy-d/2],[cx+2*s+l,cy-d/2],0,[cx+s+l/2,cy-d/2-16],`${l}`);
-      add([cx+s,cy-d/2],[cx+s,cy+d/2],90,[cx+s-18,cy],`%%C${d}`);
+      const hh=k;
+      add([cx+hh,cy-d/2],[cx+hh+l,cy-d/2],0,[cx+hh+l/2,cy-d/2-16],`${l}`);
+      add([cx+hh,cy-d/2],[cx+hh,cy+d/2],90,[cx+hh-18,cy],`%%C${d}`);
     } else if(t==="bearing"){
       const cx=+part.cx,cy=+part.cy,d=+part.d,D=+part.D;
       add([cx-D/2,cy],[cx+D/2,cy],0,[cx,cy-D/2-18],`%%C${D}`);
@@ -494,6 +573,7 @@ const CadCore = (function(){
     });
   }
   function xform3d(s,cx,cy,rot,dx,dy){
+    if(!rot&&!dx&&!dy)return s;
     const a=rot?rot*D2R:0;
     const R=pt=>{let x=pt[0]-cx,y=pt[1]-cy;
       const rx=(a?x*Math.cos(a)-y*Math.sin(a):x);
@@ -503,19 +583,65 @@ const CadCore = (function(){
     s.holes=s.holes.map(h=>h.map(R));
     return s;
   }
+  // 零件变换原点：板 / 支架用 x,y 定位（无 cx,cy），其余零件用 cx,cy。
+  // 之前统一按 cx,cy 取原点，导致板 / 支架的旋转与 3D 变换算出 NaN（图形消失）。
+  function partCenter(p){
+    if(p.type==="plate"||p.type==="bracket")
+      return [(+p.x||0)+(+p.w||0)/2,(+p.y||0)+(+p.h||0)/2];
+    return [+p.cx||0,+p.cy||0];
+  }
   function buildPrimitives(state){
     const ex=state.explode||0;
     const parts=state.parts;
     let cx=0,cy=0,n=0;
-    parts.forEach(p=>{if(p.out2d!==false||p.out3d===true){cx+=+p.cx||0;cy+=+p.cy||0;n++;}});
+    parts.forEach(p=>{if(p.out2d!==false||p.out3d===true){const c=partCenter(p);cx+=c[0];cy+=c[1];n++;}});
     const cenx=n?cx/n:0,ceny=n?cy/n:0;
     const prims=[];
     parts.forEach(p=>{
-      const dx=(+p.cx-cenx)*ex, dy=(+p.cy-ceny)*ex, rot=+p.rot||0;
-      if(p.out2d!==false){ prims.push(...xform(partToPrimitives(p),+p.cx,+p.cy,rot,dx,dy)); }
-      if(p.autoDim){ prims.push(...xform(autoDims(p),+p.cx,+p.cy,rot,dx,dy)); }
+      const [px,py]=partCenter(p);
+      const dx=(px-cenx)*ex, dy=(py-ceny)*ex, rot=+p.rot||0;
+      // 给图元打上所属零件 id：2D 画布命中测试 / 拖拽移动靠它反查零件
+      const tag=a=>{for(const o of a)o._pid=p._id;return a;};
+      if(p.out2d!==false){ prims.push(...tag(xform(partToPrimitives(p),px,py,rot,dx,dy))); }
+      if(p.autoDim){ prims.push(...tag(xform(autoDims(p),px,py,rot,dx,dy))); }
     });
-    return prims;
+    // 图框 / 标题栏：基于内容包围盒生成，追加后 2D 预览、DXF、SVG 三处同时生效
+    prims.push(...titleBlockPrims(state,prims));
+    // 图层显示开关（state.hidden）：对 2D 预览、DXF、SVG 同时生效
+    const hid=state.hidden||{};
+    return prims.filter(p=>!hid[p.layer]);
+  }
+  // 图框 + 标题栏（仅当 state.titleBlock 为真）；标题栏置于内容下方的留白内，避免压图
+  function titleBlockPrims(state,prims){
+    if(!state.titleBlock||!prims.length) return [];
+    const bb=geomBBox(prims);
+    const w=Math.max(bb.maxX-bb.minX,1), h=Math.max(bb.maxY-bb.minY,1);
+    const unit=Math.max(w,h);
+    const thh=Math.max(unit*0.12,20);            // 标题栏高度
+    const padSide=unit*0.06;
+    const x0=bb.minX-padSide, x1=bb.maxX+padSide;
+    const y0=bb.minY-thh*1.15, y1=bb.maxY+padSide;
+    const out=[];
+    const L=(a,b)=>out.push({kind:"line",p1:a,p2:b,layer:"Frame"});
+    L([x0,y0],[x1,y0]); L([x1,y0],[x1,y1]); L([x1,y1],[x0,y1]); L([x0,y1],[x0,y0]);
+    const tw=Math.min(Math.max(unit*0.5,90), x1-x0);
+    const tx=x1-tw, ty=y0, tx1=x1, ty1=y0+thh;
+    L([tx,ty],[tx1,ty]); L([tx1,ty],[tx1,ty1]); L([tx1,ty1],[tx,ty1]); L([tx,ty1],[tx,ty]);
+    const rows=3, rh=thh/rows, xm=tx+tw*0.58;
+    for(let i=1;i<rows;i++){const yy=ty+rh*i; L([tx,yy],[tx1,yy]);}
+    L([xm,ty],[xm,ty1]);
+    const fs=Math.max(rh*0.42,3);
+    const T=(x,y,v)=>out.push({kind:"text",p:[x,y],value:v,height:fs,layer:"Frame",align:"start"});
+    const tb=state.tb||{};
+    const rowY=i=>ty+rh*(i+0.5);
+    const v=(x,d)=>(x===undefined||x===null||x==="")?d:String(x);
+    T(tx+tw*0.02, rowY(0), "图号 "+v(tb.no,"-"));
+    T(xm+tw*0.02, rowY(0), "比例 "+v(tb.scale,"1:1"));
+    T(tx+tw*0.02, rowY(1), "材料 "+v(tb.mat,"-"));
+    T(xm+tw*0.02, rowY(1), "设计 "+v(tb.by,"-"));
+    T(tx+tw*0.02, rowY(2), v(state.docName,"未命名图纸"));
+    T(xm+tw*0.02, rowY(2), "日期 "+v(tb.date,new Date().toISOString().slice(0,10)));
+    return out;
   }
 
   // ---------- 3D 几何：parts(开启3D) -> solids contours ----------
@@ -554,6 +680,20 @@ const CadCore = (function(){
     return tris;
   }
   function circle(cx,cy,r,seg=64){const a=[];for(let i=0;i<seg;i++)a.push([cx+r*Math.cos(2*Math.PI*i/seg),cy+r*Math.sin(2*Math.PI*i/seg)]);return a;}
+  // 圆角矩形轮廓（CCW，逆时针）：四段圆弧按 seg 采样，圆弧之间由直线边自然连接。
+  // filletR<=0 时退化为普通矩形，保证既有行为不变。
+  function roundRectPts(x,y,w,h,fr,seg){
+    fr=Math.max(0,Math.min(+fr||0,Math.min(Math.abs(w),Math.abs(h))/2));
+    if(fr<=1e-9)return [[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+    seg=seg||8;const pts=[];
+    const corner=(ccx,ccy,a0,a1)=>{for(let i=0;i<=seg;i++){const a=a0+(a1-a0)*i/seg;
+      pts.push([ccx+fr*Math.cos(a),ccy+fr*Math.sin(a)]);}};
+    corner(x+w-fr,y+fr,-Math.PI/2,0);
+    corner(x+w-fr,y+h-fr,0,Math.PI/2);
+    corner(x+fr,y+h-fr,Math.PI/2,Math.PI);
+    corner(x+fr,y+fr,Math.PI,Math.PI*1.5);
+    return pts;
+  }
   function hexPoly(cx,cy,R,off){off=off||0;const p=[];for(let i=0;i<6;i++){const a=off+i*Math.PI/3;p.push([cx+R*Math.cos(a),cy+R*Math.sin(a)]);}return p;}
   function gearPts(cx,cy,m,z){const pitch=m*z/2,outer=pitch+m,root=pitch-1.25*m;const pts=[];
     for(let i=0;i<z;i++){const a0=2*Math.PI*i/z,step=2*Math.PI/z;
@@ -564,9 +704,10 @@ const CadCore = (function(){
     return pts;}
 
   function buildSolidContours(state){
-    const out=[];
+    const out=[],owner=[];
     state.parts.forEach(p=>{
       if(p.out3d!==true) return;
+      const push=s=>{out.push(s);owner.push(p);};
       const th=+(p.thick||12);
       const t=p.type;
       if(t==="flange"){
@@ -574,56 +715,63 @@ const CadCore = (function(){
         const outer=circle(cx,cy,od/2);
         const holes=[]; if(idd>0)holes.push(circle(cx,cy,idd/2,HOLE_SEG));
         for(let i=0;i<n;i++){const a=2*Math.PI*i/n;holes.push(circle(cx+(bc/2)*Math.cos(a),cy+(bc/2)*Math.sin(a),br,HOLE_SEG));}
-        out.push({outer,holes,thick:th});
+        push({outer,holes,thick:th});
       } else if(t==="gear"){
         const cx=+p.cx,cy=+p.cy,m=+p.module,z=+p.teeth,hr=+(p.holeR||0);
         const outer=gearPts(cx,cy,m,z);const holes=[];if(hr>0)holes.push(circle(cx,cy,hr,HOLE_SEG));
-        out.push({outer,holes,thick:th});
+        push({outer,holes,thick:th});
       } else if(t==="plate"){
         const x=+p.x,y=+p.y,w=+p.w,h=+p.h;
-        const outer=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+        const outer=roundRectPts(x,y,w,h,+p.filletR||0,8);
         const holes=(p.holes||[]).map(o=>circle(+o.cx,+o.cy,+o.r,HOLE_SEG));
-        out.push({outer,holes,thick:th});
+        push({outer,holes,thick:th});
       } else if(t==="bracket"){
         const x=+p.x,y=+p.y,w=+p.w,h=+p.h,thk=+(p.t||Math.min(w,h)*0.2);
         const outer=[[x,y],[x+thk,y],[x+thk,y+h],[x,y+h],[x,y+thk],[x+w,y+thk],[x+w,y],[x,y]];
         const holes=(p.holes||[]).map(o=>circle(+o.cx,+o.cy,+o.r,HOLE_SEG));
-        out.push({outer,holes,thick:th});
+        push({outer,holes,thick:th});
       } else if(t==="tube"){
         const cx=+p.cx,cy=+p.cy,od=+p.od,idd=+(p.id||0);
         const outer=circle(cx,cy,od/2);
         const holes=idd>0?[circle(cx,cy,idd/2,HOLE_SEG)]:[];
-        out.push({outer,holes,thick:th});
+        push({outer,holes,thick:th});
       } else if(t==="shaft"){
         const cx=+p.cx,cy=+p.cy,r=+p.r,kw=+p.kw,kd=+p.kd;
-        out.push({outer:shaftContour(cx,cy,r,kw,kd),holes:[],thick:th});
+        push({outer:shaftContour(cx,cy,r,kw,kd),holes:[],thick:th});
       } else if(t==="cone"){
         const cx=+p.cx,cy=+p.cy,R=+p.r;
-        out.push({outer:circle(cx,cy,R),holes:[],thick:th,cone:true,cx,cy,R,apex:[cx,cy,th]});
+        push({outer:circle(cx,cy,R),holes:[],thick:th,cone:true,cx,cy,R,apex:[cx,cy,th]});
       } else if(t==="nut"){
         const cx=+p.cx,cy=+p.cy,s=+p.s,d=+p.d,m=+(p.m||5);
         const R=s/Math.sqrt(3);
-        out.push({outer:hexPoly(cx,cy,R),holes:[circle(cx,cy,d/2)],thick:m});
+        push({outer:hexPoly(cx,cy,R),holes:[circle(cx,cy,d/2)],thick:m});
+      } else if(t==="bolt"){
+        // 螺杆（径 d，长 l，z 0..l）+ 六角头（对边 s，高 k，叠在杆顶）
+        const cx=+p.cx,cy=+p.cy,s=+p.s,k=+(p.k||s*0.6),d=+p.d,l=+p.l;
+        const R=s/Math.sqrt(3);
+        push({outer:circle(cx,cy,d/2,HOLE_SEG),holes:[],thick:l,z0:0});
+        push({outer:hexPoly(cx,cy,R),holes:[],thick:k,z0:l});
       } else if(t==="bearing"){
         const cx=+p.cx,cy=+p.cy,d=+p.d,D=+p.D;
         const Ro=D/2,Ri=d/2,wall=(Ro-Ri)*0.32;
-        out.push({outer:circle(cx,cy,Ro),holes:[circle(cx,cy,Ro-wall)],thick:th});
-        out.push({outer:circle(cx,cy,Ri+wall),holes:[circle(cx,cy,Ri)],thick:th});
+        push({outer:circle(cx,cy,Ro),holes:[circle(cx,cy,Ro-wall)],thick:th});
+        push({outer:circle(cx,cy,Ri+wall),holes:[circle(cx,cy,Ri)],thick:th});
       } else if(t==="pin"){
         const cx=+p.cx,cy=+p.cy,d=+p.d,l=+p.l,r1=d/2,r2=r1+l/50;
-        out.push({outer:circle(cx,cy,r1),holes:[],thick:l,frustum:true,cx,cy,r1,r2});
+        push({outer:circle(cx,cy,r1),holes:[],thick:l,frustum:true,cx,cy,r1,r2});
       }
     });
     const ex=state.explode||0;
     let cx=0,cy=0,n=0;
-    state.parts.forEach(p=>{if(p.out3d===true){cx+=+p.cx||0;cy+=+p.cy||0;n++;}});
+    state.parts.forEach(p=>{if(p.out3d===true){const c=partCenter(p);cx+=c[0];cy+=c[1];n++;}});
     const cenx=n?cx/n:0,ceny=n?cy/n:0;
-    let oi=0;
-    state.parts.forEach(p=>{
-      if(p.out3d!==true)return;
-      const sol=out[oi++];
-      const dx=(+p.cx-cenx)*ex, dy=(+p.cy-ceny)*ex, rot=+p.rot||0;
-      xform3d(sol,+p.cx,+p.cy,rot,dx,dy);
+    // 按“实体所属零件”变换：一个零件可产出多个实体（轴承两环、螺栓头+杆），
+    // 之前按 out[oi++] 一一对应会让多实体零件的第二个实体错位。
+    out.forEach((sol,i)=>{
+      const p=owner[i];
+      const [px,py]=partCenter(p);
+      const dx=(px-cenx)*ex, dy=(py-ceny)*ex, rot=+p.rot||0;
+      xform3d(sol,px,py,rot,dx,dy);
     });
     return out;
   }
@@ -631,64 +779,138 @@ const CadCore = (function(){
   // 耳切法 + 桥接 + 拉伸 -> STL
   function cross(a,b,c){return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);}
   function area(poly){let s=0;for(let i=0;i<poly.length;i++){const j=(i+1)%poly.length;s+=poly[i][0]*poly[j][1]-poly[j][0]*poly[i][1];}return 0.5*s;}
+  // 点是否落在三角形内（含边界）。用极小容差判定，避免细长三角形的数值抖动。
   function inTri(p,a,b,c){const d1=cross(a,b,p),d2=cross(b,c,p),d3=cross(c,a,p);
-    const neg=(d1<0)||(d2<0)||(d3<0),pos=(d1>0)||(d2>0)||(d3>0);return !(neg&&pos);}
+    const E=1e-9;
+    const neg=(d1<-E)||(d2<-E)||(d3<-E),pos=(d1>E)||(d2>E)||(d3>E);return !(neg&&pos);}
+  // 严格落在三角形内部（不含边界）。桥接后的多边形是「弱简单」多边形：
+  // 缝隙两侧存在共线/重合的顶点，只有严格内部点才应否决当前耳。
+  function inTriStrict(p,a,b,c){const E=1e-9;
+    return cross(a,b,p)>E&&cross(b,c,p)>E&&cross(c,a,p)>E;}
+  const samePt=(u,v)=>Math.abs(u[0]-v[0])<1e-9&&Math.abs(u[1]-v[1])<1e-9;
+  // 三角面「2 倍面积」= |AB × AC|。退化面（三点共线或两点重合）此值为 0。
+  function triArea2(a,b,c){
+    const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2];
+    const vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];
+    return Math.hypot(uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx);
+  }
+  const AREA_EPS=1e-7;
+  // 耳切法：输入为简单或弱简单多边形；输出三角形一律 CCW（法向 +Z）。
+  // 关键点：
+  //   1) 坐标重合的重复顶点（缝隙）不算遮挡；只否决「严格内部」的顶点，
+  //      否则带孔端面的耳朵会被不断拒绝，三角化残缺，实体体积严重偏小。
+  //   2) 每轮取「面积最大」的合法耳而非第一个：桥接缝隙两侧存在大量共线顶点，
+  //      按顺序取第一个耳会切出一大片细长三角形，在孔边形成破面。
+  //      取最大耳可显著改善；实测按「形状质量」选耳收益极小却慢 2.5 倍，故不采用。
   function earClip(poly){let n=poly.length;if(n<3)return[];if(area(poly)<0)poly=poly.slice().reverse();
     let idx=[...Array(n).keys()],tris=[],guard=0;
-    while(idx.length>3&&guard<6000){guard++;const m=idx.length;let ear=-1;
+    while(idx.length>3&&guard<6000){guard++;const m=idx.length;let ear=-1,bestA=0;
       for(let i=0;i<m;i++){const i0=idx[(i-1+m)%m],i1=idx[i],i2=idx[(i+1)%m];
-        const a=poly[i0],b=poly[i1],c=poly[i2];if(cross(a,b,c)<=0)continue;let ok=true;
-        for(const j of idx){if(j===i0||j===i1||j===i2)continue;if(inTri(poly[j],a,b,c)){ok=false;break;}}
-        if(ok){ear=i;break;}}
+        const a=poly[i0],b=poly[i1],c=poly[i2];const cr=cross(a,b,c);if(cr<=0)continue;
+        if(cr<=bestA)continue;                     // 已有更大的耳，省掉内部点检查
+        // 先用包围盒粗筛：落在耳三角 bbox 外的顶点不可能在内部，
+        // 省下大量叉积判断（带孔端面顶点多，这层粗筛能补回「取最大耳」的开销）
+        const bx0=Math.min(a[0],b[0],c[0]),bx1=Math.max(a[0],b[0],c[0]);
+        const by0=Math.min(a[1],b[1],c[1]),by1=Math.max(a[1],b[1],c[1]);
+        let ok=true;
+        for(const j of idx){if(j===i0||j===i1||j===i2)continue;
+          const pj=poly[j];
+          if(pj[0]<bx0||pj[0]>bx1||pj[1]<by0||pj[1]>by1)continue;
+          if(samePt(pj,a)||samePt(pj,b)||samePt(pj,c))continue;
+          if(inTriStrict(pj,a,b,c)){ok=false;break;}}
+        if(ok){ear=i;bestA=cr;}}
       if(ear<0)break;const i0=idx[(ear-1+m)%m],i1=idx[ear],i2=idx[(ear+1)%m];
       tris.push([poly[i0],poly[i1],poly[i2]]);idx.splice(ear,1);}
     if(idx.length===3)tris.push([poly[idx[0]],poly[idx[1]],poly[idx[2]]]);return tris;}
-  function bridge(outer,holes){let poly=outer.slice();
-    for(const hole of holes){let h=area(hole)>0?hole:hole.slice().reverse();let best=null;
-      for(let hi=0;hi<h.length;hi++)for(let oi=0;oi<poly.length;oi++){
-        const d=(h[hi][0]-poly[oi][0])**2+(h[hi][1]-poly[oi][1])**2;
-        if(best===null||d<best[0])best=[d,oi,hi];}
-      const[,oi,hi]=best;const seg=h.slice(hi).concat(h.slice(0,hi));
-      poly=poly.slice(0,oi+1).concat(seg,poly.slice(oi+1));}
+  // 把孔洞环并入外环（缝隙桥接）。孔洞按 CW 插入，使合并多边形有向面积 = 外环 − Σ孔。
+  //
+  // 关键：缝隙必须「共线折返」才能保证面积精确。设桥接点为外环边 (A,B) 上的 P，
+  // 孔洞从最右顶点 H0 起按 CW 遍历，插入序列为 P, H0..Hn-1, H0, P：
+  //   · 段 P→H0 与 H0→P 方向相反、完全重合 → 对鞋带公式净贡献 0；
+  //   · A,P,B 三点共线 → S(A→P)+S(P→B)−S(A→B)=2·Area(A,P,B)=0。
+  // 于是 Shoelace(合并环) 严格等于 Shoelace(外环)+Shoelace(孔环)。
+  // 若直接把孔环插在 A、B 之间（不折返），会丢掉四边形 A,H0,Hn-1,B 的面积，
+  // 孔越多偏差越大，端面三角化后实体体积严重偏小。
+  function bridge(outer,holes){
+    let poly=outer.slice();
+    const maxX=h=>h.reduce((m,p)=>Math.max(m,p[0]),-Infinity);
+    const ordered=holes.map(h=>area(h)<0?h.slice():h.slice().reverse())
+      .sort((a,b)=>maxX(b)-maxX(a));
+    for(const h of ordered){
+      let hi=0;for(let i=1;i<h.length;i++)if(h[i][0]>h[hi][0])hi=i;
+      const H=h.slice(hi).concat(h.slice(0,hi));      // 从最右顶点起的 CW 环
+      const hp=H[0];
+      // 从最右顶点沿 +X 投射射线，取最近交点所在边（多孔按最右点降序串接）
+      let bx=Infinity,bi=-1;
+      for(let i=0;i<poly.length;i++){
+        const a=poly[i],b=poly[(i+1)%poly.length];
+        if((a[1]>hp[1])===(b[1]>hp[1]))continue;       // 不跨越射线高度
+        const t=(hp[1]-a[1])/(b[1]-a[1]);
+        const x=a[0]+t*(b[0]-a[0]);
+        if(x>=hp[0]-1e-9&&x<bx){bx=x;bi=i;}
+      }
+      if(bi<0)continue;                                // 数值退化：跳过该孔（理论上不会发生）
+      const a=poly[bi],b=poly[(bi+1)%poly.length];
+      const t=(hp[1]-a[1])/(b[1]-a[1]);
+      const P=[a[0]+t*(b[0]-a[0]),hp[1]];              // 落在边 (A,B) 上的桥接点
+      poly.splice(bi+1,0,P);                           // 1) 把边拆成 A-P-B
+      poly.splice(bi+2,0,...H,H[0],P);                 // 2) 插入孔环并折返回 P
+    }
     return poly;}
-  // 按角度把星形多边形重采样为 N 个点（用于单孔环面稳健三角化）
+  // 按角度把多边形重采样为 N 个点（用于单孔环面稳健三角化）。
+  // 采样角固定为 −π+2πk/N，因此外环与内孔一一对应；角度序列必须向两侧各延长一圈，
+  // 否则顶点角度不覆盖 −π 起点的多边形（如六边形）会外插到离谱位置，面积完全失真。
   function resampleAngle(poly,N){
     let cx=0,cy=0;for(const p of poly){cx+=p[0];cy+=p[1];}cx/=poly.length;cy/=poly.length;
     const pts=poly.map(p=>({x:p[0],y:p[1],a:Math.atan2(p[1]-cy,p[0]-cx)}));
     pts.sort((u,v)=>u.a-v.a);
-    const ext=pts.concat(pts.map(p=>({x:p.x,y:p.y,a:p.a+2*Math.PI})));
+    const ext=pts.map(p=>({x:p.x,y:p.y,a:p.a-2*Math.PI}))
+      .concat(pts)
+      .concat(pts.map(p=>({x:p.x,y:p.y,a:p.a+2*Math.PI})));
     const res=[];
     for(let k=0;k<N;k++){const a=-Math.PI+2*Math.PI*k/N;
-      let i=0;while(i<ext.length-1&&ext[i+1].a<a)i++;
+      let i=0;while(i<ext.length-2&&ext[i+1].a<a)i++;
       const A=ext[i],B=ext[i+1],t=(a-A.a)/(B.a-A.a);
       res.push([A.x+(B.x-A.x)*t,A.y+(B.y-A.y)*t]);}
     return res;
   }
+  // 拉伸成实体。朝向约定（保证闭合流形、法向朝外、有向体积 = 真实体积）：
+  //   外环 CCW / 孔洞环 CW；顶面 CCW(法向 +Z) / 底面反向(法向 −Z)；
+  //   侧壁 [p0,q0,qh]+[p0,qh,ph] 在「材料在左」的环上给出朝外法向。
+  // 侧壁直接由原始环生成（外环 CCW、孔洞 CW），不经过桥接缝隙，
+  // 避免在缝隙处产生零厚度膜片，同时保证法向严格朝外。
   function extrude(outer,holes,thick){const tris=[];
-    // 单孔（环/管）：角度重采样 + 四边形条带，保证流形闭合
+    const wallOf=(ring,reverse)=>{
+      const r=reverse?ring.slice().reverse():ring,m=r.length;
+      for(let i=0;i<m;i++){const p=r[i],q=r[(i+1)%m];
+        if(samePt(p,q))continue;                     // 相邻点重合：该段壁面退化，跳过
+        const a=[p[0],p[1],0],b=[q[0],q[1],0],c=[q[0],q[1],thick],dd=[p[0],p[1],thick];
+        tris.push([a,b,c]);tris.push([a,c,dd]);}};
+    // 单孔（环 / 管 / 螺母）：角度重采样 + 环形四边形带，网格规整、端面严格无缝隙
     if(holes.length===1){
       const N=Math.max(outer.length,holes[0].length,64);
       const oR=resampleAngle(outer,N),hR=resampleAngle(holes[0],N);
       for(let i=0;i<N;i++){const j=(i+1)%N;
-        tris.push([[oR[i][0],oR[i][1],0],[oR[j][0],oR[j][1],0],[hR[i][0],hR[i][1],0]]);
-        tris.push([[oR[j][0],oR[j][1],0],[hR[j][0],hR[j][1],0],[hR[i][0],hR[i][1],0]]);
-        tris.push([[oR[i][0],oR[i][1],thick],[hR[i][0],hR[i][1],thick],[oR[j][0],oR[j][1],thick]]);
-        tris.push([[oR[j][0],oR[j][1],thick],[hR[i][0],hR[i][1],thick],[hR[j][0],hR[j][1],thick]]);}
-      const rings=[oR,hR];
-      for(const ring of rings){const m=ring.length;for(let i=0;i<m;i++){const p=ring[i],q=ring[(i+1)%m];
-        const a=[p[0],p[1],0],b=[q[0],q[1],0],c=[q[0],q[1],thick],dd=[p[0],p[1],thick];
-        tris.push([a,b,c]);tris.push([a,c,dd]);}}
+        const oi=oR[i],oj=oR[j],hi=hR[i],hj=hR[j];
+        // 顶面（CCW，法向 +Z）：环扇形 oi→oj→hj→hi
+        tris.push([[oi[0],oi[1],thick],[oj[0],oj[1],thick],[hj[0],hj[1],thick]]);
+        tris.push([[oi[0],oi[1],thick],[hj[0],hj[1],thick],[hi[0],hi[1],thick]]);
+        // 底面（反向，法向 −Z）
+        tris.push([[oi[0],oi[1],0],[hj[0],hj[1],0],[oj[0],oj[1],0]]);
+        tris.push([[oi[0],oi[1],0],[hi[0],hi[1],0],[hj[0],hj[1],0]]);}
+      wallOf(oR,false);                    // 外壁：CCW
+      wallOf(hR,true);                     // 内壁：反向成 CW，法向指向孔心（朝外）
       return tris;
     }
-    const merged=bridge(outer,holes);
+    // 无孔 / 多孔：共线缝隙桥接 → 耳切端面
+    const merged=holes.length?bridge(outer,holes):outer.slice();
     const cap=earClip(merged);
-    for(const [a,b,c] of cap){tris.push([[a[0],a[1],0],[b[0],b[1],0],[c[0],c[1],0]]);
-      tris.push([[a[0],a[1],thick],[c[0],c[1],thick],[b[0],b[1],thick]]);}
-    // 侧壁沿 bridging 后的整体边界生成，与端面共享所有边（含接缝），保证流形闭合
-    let lp=merged.slice();if(area(lp)<0)lp=lp.slice().reverse();
-    const m=lp.length;for(let i=0;i<m;i++){const p=lp[i],q=lp[(i+1)%m];
-      const a=[p[0],p[1],0],b=[q[0],q[1],0],c=[q[0],q[1],thick],dd=[p[0],p[1],thick];
-      tris.push([a,b,c]);tris.push([a,c,dd]);}
+    for(const [a,b,c] of cap){
+      tris.push([[a[0],a[1],thick],[b[0],b[1],thick],[c[0],c[1],thick]]);   // 顶面 CCW
+      tris.push([[a[0],a[1],0],[c[0],c[1],0],[b[0],b[1],0]]);               // 底面反向
+    }
+    wallOf(outer,area(outer)<0);                     // 外壁：统一成 CCW
+    holes.forEach(h=>wallOf(h,area(h)>0));           // 孔壁：统一成 CW
     return tris;}
   function toSTL(state,name="CAD"){const solids=buildSolidContours(state);const tris=[];
     for(const s of solids)tris.push(...solidFacets(s));
@@ -728,11 +950,16 @@ const CadCore = (function(){
     return [s,tris.length];
   }
 
-  // 取实体三角面（拉伸 或 圆锥）
+  // 取实体三角面（拉伸 或 圆锥/圆台）；z0 为实体起始高度（螺栓头/杆叠放用）
   function solidFacets(s){
-    if(s.cone) return coneFacets(s.cx,s.cy,s.R,s.thick,CIRC_SEG);
-    if(s.frustum) return frustumFacets(s.cx,s.cy,s.r1,s.r2,s.thick,CIRC_SEG);
-    return extrude(s.outer,s.holes,s.thick);
+    let tris;
+    if(s.cone) tris=coneFacets(s.cx,s.cy,s.R,s.thick,CIRC_SEG);
+    else if(s.frustum) tris=frustumFacets(s.cx,s.cy,s.r1,s.r2,s.thick,CIRC_SEG);
+    else tris=extrude(s.outer,s.holes,s.thick);
+    if(s.z0) tris=tris.map(t=>t.map(v=>[v[0],v[1],v[2]+s.z0]));
+    // 统一兜底：丢掉退化面。共线/重合的三角面既没有体积贡献，又会在 3D 预览里
+    // 因为法线长度为零被当成「最暗面」，还会把描边画成一条长暗线（视觉尖刺）。
+    return tris.filter(t=>triArea2(t[0],t[1],t[2])>AREA_EPS);
   }
 
   // ---------- DXF R2010 文本生成 ----------
@@ -792,11 +1019,12 @@ const CadCore = (function(){
   function specFromState(state){
     return {
       name:state.docName, units:state.units, title_block:!!state.titleBlock,
+      tb:state.tb||{}, hidden:state.hidden||{},
       parts:state.parts.map(p=>({
         type:p.type,
         ...(p.type==="flange"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id,boltCircle:p.boltCircle,boltR:p.boltR,nBolts:p.nBolts}:{}),
         ...(p.type==="gear"?{cx:p.cx,cy:p.cy,module:p.module,teeth:p.teeth,holeR:p.holeR}:{}),
-        ...(p.type==="plate"?{x:p.x,y:p.y,w:p.w,h:p.h,holes:(p.holes||[])}:{}),
+        ...(p.type==="plate"?{x:p.x,y:p.y,w:p.w,h:p.h,filletR:p.filletR||0,holes:(p.holes||[])}:{}),
         ...(p.type==="bracket"?{x:p.x,y:p.y,w:p.w,h:p.h,t:p.t,holes:(p.holes||[])}:{}),
         ...(p.type==="shaft"?{cx:p.cx,cy:p.cy,r:p.r,kw:p.kw,kd:p.kd}:{}),
         ...(p.type==="tube"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id}:{}),
@@ -806,13 +1034,13 @@ const CadCore = (function(){
         ...(p.type==="bearing"?{cx:p.cx,cy:p.cy,d:p.d,D:p.D,B:p.thick}:{}),
         ...(p.type==="pin"?{cx:p.cx,cy:p.cy,d:p.d,l:p.l}:{}),
         thick:p.thick, out2d:p.out2d!==false, out3d:p.out3d===true, autoDim:!!p.autoDim, rot:p.rot||0, qty:p.qty||1,
-        _name:p._name
+        mat:p.mat||"", _name:p._name
       }))
     };
   }
 
   // ---------- 体积 / 表面积 / SVG ----------
-  const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Dim:"#0d9488",Text:"#c026d3"};
+  const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Dim:"#0d9488",Text:"#c026d3",Frame:"#1f2329"};
   function geomBBox(prims){
     let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
     const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
@@ -840,8 +1068,9 @@ const CadCore = (function(){
     return Math.abs(v)/6;
   }
   function partVolume(p){
-    if(p.out3d!==true) return {volume:0,area:0};
-    const solids=buildSolidContours({parts:[p],explode:0});
+    // 体积 / 质量估算与「是否预览 3D」无关：只出 2D 的零件同样有实体质量。
+    // 这里临时把 out3d 置真，复用同一套实体轮廓算法，避免 BOM 显示「无」。
+    const solids=buildSolidContours({parts:[Object.assign({},p,{out3d:true})],explode:0});
     let V=0,A=0;
     for(const s of solids){
       const tris=solidFacets(s);
@@ -868,8 +1097,10 @@ const CadCore = (function(){
         const p1=map(p.center[0]+p.radius*Math.cos(p.a1*D2R),p.center[1]+p.radius*Math.sin(p.a1*D2R));
         const p2=map(p.center[0]+p.radius*Math.cos(p.a2*D2R),p.center[1]+p.radius*Math.sin(p.a2*D2R));
         body+=`<path d="M ${p1[0]} ${p1[1]} A ${p.radius} ${p.radius} 0 ${large} 0 ${p2[0]} ${p2[1]}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
-      else if(p.kind==="polyline"){const pts=p.points.map(pt=>map(pt[0],pt[1]).join(",")).join(" ");body+=`<polygon points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
-      else if(p.kind==="text"){const a=map(p.p[0],p.p[1]);body+=`<text x="${a[0]}" y="${a[1]}" font-size="12" fill="${c}" text-anchor="middle" dominant-baseline="middle">${disp(p.value)}</text>`;}
+      else if(p.kind==="polyline"){const pts=p.points.map(pt=>map(pt[0],pt[1]).join(",")).join(" ");
+        body+=p.closed?`<polygon points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"/>`
+                       :`<polyline points="${pts}" fill="none" stroke="${c}" stroke-width="1.4"/>`;}
+      else if(p.kind==="text"){const a=map(p.p[0],p.p[1]);const anc=p.align==="start"?"start":p.align==="end"?"end":"middle";body+=`<text x="${a[0]}" y="${a[1]}" font-size="12" fill="${c}" text-anchor="${anc}" dominant-baseline="middle">${disp(p.value)}</text>`;}
       else if(p.kind==="dim"){const [x1,y1]=p.p1,[x2,y2]=p.p2,ang=(p.angle||0)*D2R;
         const dir=[Math.cos(ang),Math.sin(ang)],perp=[-Math.sin(ang),Math.cos(ang)];
         const off=(p.meas[0]-x1)*perp[0]+(p.meas[1]-y1)*perp[1];
@@ -904,12 +1135,14 @@ const CadCore = (function(){
     for(const hole of holes){const hc=_isCircle(hole);if(hc)bounds.push([_arc([hc.cx,hc.cy],hc.r,z)]);}
     return {kind:"plane",O:[0,0,z],Z,X:[1,0,0],arcCCW:isTop,sameSense:true,bounds};
   }
-  function _advCyl(cx,cy,r,h,inner){
-    const sb=[cx+r,cy,0],st=[cx+r,cy,h];
-    const loop=[_arc([cx,cy],r,0),_line(sb,st),_arc([cx,cy],r,h),_line(st,sb)];
-    return {kind:"cyl",O:[cx,cy,0],Z:[0,0,1],X:[1,0,0],R:r,arcCCW:true,sameSense:!inner,bounds:[loop]};
+  function _advCyl(cx,cy,r,h,inner,z0){
+    z0=z0||0;
+    const sb=[cx+r,cy,z0],st=[cx+r,cy,z0+h];
+    const loop=[_arc([cx,cy],r,z0),_line(sb,st),_arc([cx,cy],r,z0+h),_line(st,sb)];
+    return {kind:"cyl",O:[cx,cy,z0],Z:[0,0,1],X:[1,0,0],R:r,arcCCW:true,sameSense:!inner,bounds:[loop]};
   }
-  function _advPoly(outer,h){
+  function _advPoly(outer,h,z0){
+    z0=z0||0;const zt=z0+h;
     const C=[0,0,0];for(const p of outer){C[0]+=p[0];C[1]+=p[1];}C[0]/=outer.length;C[1]/=outer.length;
     const out=[];
     for(let i=0;i<outer.length;i++){
@@ -919,26 +1152,28 @@ const CadCore = (function(){
       if(n[0]*(m[0]-C[0])+n[1]*(m[1]-C[1])<0)n=[-n[0],-n[1],0];
       const nl=Math.hypot(n[0],n[1])||1;n=[n[0]/nl,n[1]/nl,0];
       const X=[d[0]/dl,d[1]/dl,0];
-      const loop=[_line([a[0],a[1],0],[b[0],b[1],0]),_line([b[0],b[1],0],[b[0],b[1],h]),_line([b[0],b[1],h],[a[0],a[1],h]),_line([a[0],a[1],h],[a[0],a[1],0])];
-      out.push({kind:"plane",O:[a[0],a[1],0],Z:n,X,arcCCW:true,sameSense:true,bounds:[loop]});
+      const loop=[_line([a[0],a[1],z0],[b[0],b[1],z0]),_line([b[0],b[1],z0],[b[0],b[1],zt]),_line([b[0],b[1],zt],[a[0],a[1],zt]),_line([a[0],a[1],zt],[a[0],a[1],z0])];
+      out.push({kind:"plane",O:[a[0],a[1],z0],Z:n,X,arcCCW:true,sameSense:true,bounds:[loop]});
     }
     return out;
   }
-  function _advCone(cx,cy,r1,r2,h,frustum){
-    const semi=Math.atan2(r2-r1,h);
+  // 圆锥 / 圆台：r2=0 为尖锥，r2>0 为圆台。半角 = atan(|r2-r1| / h)（沿母线与轴线夹角）
+  function _advCone(cx,cy,r1,r2,h,z0){
+    z0=z0||0;const zt=z0+h;
+    const semi=Math.atan2(Math.abs(r2-r1),h);
     let bounds;
-    if(frustum){const sb=[cx+r1,cy,0],st=[cx+r2,cy,h];bounds=[[_arc([cx,cy],r1,0),_line(sb,st),_arc([cx,cy],r2,h),_line(st,sb)]];}
-    else{bounds=[[_arc([cx,cy],r1,0)]];}
-    return {kind:"cone",O:[cx,cy,0],Z:[0,0,1],X:[1,0,0],R:r1,semi,arcCCW:true,sameSense:true,bounds};
+    if(r2>1e-9){const sb=[cx+r1,cy,z0],st=[cx+r2,cy,zt];bounds=[[_arc([cx,cy],r1,z0),_line(sb,st),_arc([cx,cy],r2,zt),_line(st,sb)]];}
+    else{bounds=[[_arc([cx,cy],r1,z0)]];}
+    return {kind:"cone",O:[cx,cy,z0],Z:[0,0,1],X:[1,0,0],R:r1,semi,arcCCW:true,sameSense:true,bounds};
   }
   function _solidAdv(s){
-    const h=s.thick,oc=_isCircle(s.outer),faces=[];
-    faces.push(_advCap(s.outer,s.holes,0,false,oc));
-    faces.push(_advCap(s.outer,s.holes,h,true,oc));
-    if(s.cone)faces.push(_advCone(s.cx,s.cy,s.R,h,false));
-    else if(s.frustum)faces.push(_advCone(s.cx,s.cy,s.r1,s.r2,h,true));
-    else{if(oc)faces.push(_advCyl(oc.cx,oc.cy,oc.r,h,false));else faces.push(..._advPoly(s.outer,h));
-      for(const hole of s.holes){const hc=_isCircle(hole);if(hc)faces.push(_advCyl(hc.cx,hc.cy,hc.r,h,true));}}
+    const h=s.thick,z0=s.z0||0,oc=_isCircle(s.outer),faces=[];
+    faces.push(_advCap(s.outer,s.holes,z0,false,oc));
+    faces.push(_advCap(s.outer,s.holes,z0+h,true,oc));
+    if(s.cone)faces.push(_advCone(s.cx,s.cy,s.R,0,h,z0));
+    else if(s.frustum)faces.push(_advCone(s.cx,s.cy,s.r1,s.r2,h,z0));
+    else{if(oc)faces.push(_advCyl(oc.cx,oc.cy,oc.r,h,false,z0));else faces.push(..._advPoly(s.outer,h,z0));
+      for(const hole of s.holes){const hc=_isCircle(hole);if(hc)faces.push(_advCyl(hc.cx,hc.cy,hc.r,h,true,z0));}}
     return faces;
   }
   function toSTEPAdvanced(state,name="CAD"){
@@ -996,7 +1231,7 @@ const CadCore = (function(){
     return [s,faceIds.length];
   }
 
-  return {buildPrimitives,buildSolidContours,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP};
+  return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP};
 })();
 
 /* =========================================================================
@@ -1004,6 +1239,18 @@ const CadCore = (function(){
  * ========================================================================= */
 (function(){
   const TYPE_LABEL={flange:"法兰",gear:"齿轮",plate:"带孔板",bracket:"支架",shaft:"轴",tube:"管",cone:"圆锥",nut:"螺母",bolt:"螺栓",bearing:"轴承",pin:"圆锥销"};
+  // 这些类型的 3D 厚度取自 thick；nut 用 m、bolt 用 k/l、pin 用 l，故不出 thick 输入框
+  const THICK_TYPES={flange:1,gear:1,plate:1,bracket:1,tube:1,shaft:1,cone:1,bearing:1};
+  // 单位换算：以 mm 为基准
+  const UNIT_MM={mm:1,cm:10,m:1000,inch:25.4,in:25.4};
+  const DIM_KEYS=["cx","cy","x","y","w","h","od","id","boltCircle","boltR","module","holeR",
+                  "r","kw","kd","s","d","D","B","l","m","t","thick","filletR"];
+  // 材料库（密度 g/cm³）；零件未指定时用 BOM 的默认材料
+  const MATERIALS=[{n:"钢",d:7.85},{n:"不锈钢",d:7.93},{n:"铝合金",d:2.70},{n:"黄铜",d:8.50},
+                   {n:"紫铜",d:8.96},{n:"钛合金",d:4.51},{n:"尼龙",d:1.15},{n:"聚四氟乙烯",d:2.20}];
+  const matName=d=>{const m=MATERIALS.find(x=>Math.abs(x.d-(+d))<1e-6);return m?m.n:"自定义";};
+  const today=()=>new Date().toISOString().slice(0,10);
+  const defaultTb=()=>({no:"",mat:"",scale:"1:1",by:"",date:today()});
   const GB={
     bolt:{label:"六角头螺栓 GB/T 5782",sizes:{
       "M3":{d:3,s:5.5,k:2.0,l:20},"M4":{d:4,s:7.0,k:2.8,l:25},"M5":{d:5,s:8.0,k:3.5,l:30},
@@ -1048,10 +1295,10 @@ const CadCore = (function(){
   let state, selectedId=null, activeTab="2d";
 
   function defaultPart(type){
-    const base={_id:UID(),type,_name:TYPE_LABEL[type],out2d:true,out3d:false,autoDim:true,thick:12,rot:0,qty:1};
+    const base={_id:UID(),type,_name:TYPE_LABEL[type],out2d:true,out3d:false,autoDim:true,thick:12,rot:0,qty:1,mat:""};
     if(type==="flange")return {...base,cx:0,cy:0,od:120,id:50,boltCircle:95,boltR:6,nBolts:6};
     if(type==="gear")return {...base,cx:0,cy:0,module:3,teeth:18,holeR:10};
-    if(type==="plate")return {...base,x:-60,y:-40,w:120,h:80,holes:[{cx:-45,cy:-25,r:5},{cx:45,cy:-25,r:5}]};
+    if(type==="plate")return {...base,x:-60,y:-40,w:120,h:80,filletR:0,holes:[{cx:-45,cy:-25,r:5},{cx:45,cy:-25,r:5}]};
     if(type==="bracket")return {...base,x:0,y:0,w:120,h:90,t:15,holes:[{cx:25,cy:-25,r:6}]};
     if(type==="shaft")return {...base,cx:0,cy:0,r:30,kw:8,kd:5};
     if(type==="tube")return {...base,cx:0,cy:0,od:80,id:40};
@@ -1065,6 +1312,8 @@ const CadCore = (function(){
   function demoState(){
     return {
       docName:"示例图纸", units:"mm", titleBlock:false, explode:0,
+      tb:{no:"DEMO-001",mat:"钢",scale:"1:1",by:"CAD 工作台",date:today()},
+      hidden:{},
       parts:[
         {...defaultPart("flange"),cx:0,cy:0},
         {...defaultPart("gear"),cx:0,cy:175,autoDim:true},
@@ -1074,12 +1323,14 @@ const CadCore = (function(){
       ]
     };
   }
-  function newState(){return {docName:"未命名图纸",units:"mm",titleBlock:false,explode:0,parts:[defaultPart("flange")]};}
+  function newState(){return {docName:"未命名图纸",units:"mm",titleBlock:false,explode:0,
+    tb:defaultTb(),hidden:{},parts:[defaultPart("flange")]};}
 
   // ---------- DOM ----------
   const $=id=>document.getElementById(id);
   const partList=$("partList"), partForm=$("partForm"), cv=$("cv"), wrap=$("canvasWrap"),
-        legend=$("legend"), statHint=$("statHint");
+        legend=$("legend"), statHint=$("statHint"), viewHint=$("viewHint"),
+        coordHint=$("coordHint"), undoBtn=$("undoBtn"), redoBtn=$("redoBtn"), snapChk=$("snapChk");
   // HTML 转义：用户录入文本（如零件名）进 innerHTML 前必须转义，防 DOM XSS
   const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 
@@ -1101,7 +1352,8 @@ const CadCore = (function(){
         <span class="mini">
           <button class="icon-btn" data-act="up" title="上移">↑</button>
           <button class="icon-btn" data-act="down" title="下移">↓</button>
-          <button class="icon-btn del" data-act="del" title="删除">✕</button>
+          <button class="icon-btn" data-act="clone" title="复制零件 (Ctrl+D)">⧉</button>
+          <button class="icon-btn del" data-act="del" title="删除 (Del)">✕</button>
         </span>`;
       el.addEventListener("click",e=>{
         if(e.target.dataset.act){e.stopPropagation();
@@ -1109,8 +1361,9 @@ const CadCore = (function(){
           if(a==="del"){state.parts.splice(i,1);if(selectedId===p._id)selectedId=null;}
           if(a==="up"&&i>0){[state.parts[i-1],state.parts[i]]=[state.parts[i],state.parts[i-1]];}
           if(a==="down"&&i<state.parts.length-1){[state.parts[i+1],state.parts[i]]=[state.parts[i],state.parts[i+1]];}
-          render();return;}
-        selectedId=p.id;render();
+          if(a==="clone"){clonePart(i);}
+          commit();render();return;}
+        selectedId=p._id;render();
       });
       partList.appendChild(el);
     });
@@ -1123,6 +1376,9 @@ const CadCore = (function(){
     if(!p){partForm.innerHTML='<div class="empty">选择一个零件以编辑参数，或添加新零件。</div>';return;}
     let rows="";
     const num=(label,key,val)=>`<div class="row"><label>${label}</label><input type="number" data-k="${key}" value="${val}"></div>`;
+    const sel=(label,key,val,opts)=>`<div class="row"><label>${label}</label><select data-k="${key}">`+
+      opts.map(o=>`<option value="${esc(o.v)}"${String(o.v)===String(val)?" selected":""}>${esc(o.t)}</option>`).join("")+`</select></div>`;
+    const MAT_OPTS=[{v:"",t:"跟随默认材料"}].concat(MATERIALS.map(m=>({v:String(m.d),t:`${m.n} ${m.d.toFixed(2)}`})));
     if(p.type==="flange"){
       rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("外径 OD","od",p.od)
            +num("内径 ID","id",p.id)+num("螺栓圆 Ø","boltCircle",p.boltCircle)
@@ -1131,7 +1387,7 @@ const CadCore = (function(){
       rows+=num("中心 X","cx",p.cx)+num("中心 Y","cy",p.cy)+num("模数 m","module",p.module)
            +num("齿数 z","teeth",p.teeth)+num("轴孔 R","holeR",p.holeR);
     } else if(p.type==="plate"){
-      rows+=num("左下 X","x",p.x)+num("左下 Y","y",p.y)+num("宽 W","w",p.w)+num("高 H","h",p.h);
+      rows+=num("左下 X","x",p.x)+num("左下 Y","y",p.y)+num("宽 W","w",p.w)+num("高 H","h",p.h)+num("圆角 R","filletR",p.filletR||0);
       rows+=holesUI(p);
     } else if(p.type==="bracket"){
       rows+=num("左下 X","x",p.x)+num("左下 Y","y",p.y)+num("宽 W","w",p.w)+num("高 H","h",p.h)+num("立板厚 t","t",p.t);
@@ -1162,34 +1418,65 @@ const CadCore = (function(){
         <label class="check"><input type="checkbox" data-k="out3d" ${p.out3d===true?"checked":""}> 出 3D</label>
         <label class="check"><input type="checkbox" data-k="autoDim" ${p.autoDim?"checked":""}> 自动标注</label>
       </div>
-      ${p.out3d===true?(p.type==="cone"?num("高度 h","thick",p.thick):p.type==="bearing"?num("宽度 B","thick",p.thick):num("厚度 thick","thick",p.thick)):""}
-      ${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}
+      ${(p.out3d===true&&THICK_TYPES[p.type])?(p.type==="cone"?num("高度 h","thick",p.thick):p.type==="bearing"?num("宽度 B","thick",p.thick):num("厚度 thick","thick",p.thick)):""}
+      ${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}${num("数量","qty",p.qty||1)}
+      ${sel("材料","mat",p.mat||"",MAT_OPTS)}
     `;
-    partForm.querySelectorAll("input").forEach(inp=>{
-      inp.addEventListener("input",()=>{
+    partForm.querySelectorAll("input,select").forEach(inp=>{
+      const ev=inp.tagName==="SELECT"?"change":"input";
+      inp.addEventListener(ev,()=>{
         const k=inp.dataset.k;
-        if(inp.type==="checkbox"){p[k]=inp.checked;renderForm();draw();renderListTags();return;}
+        if(k===undefined)return;                       // 孔位输入自带 data-hk，另有处理器
+        if(inp.type==="checkbox"){p[k]=inp.checked;commit();renderForm();draw();renderListTags();return;}
         else if(k==="_name"){p._name=inp.value;}
-        else if(k==="thick"||k==="t"||k==="nBolts"){p[k]=inp.value===""?0:Number(inp.value);}
+        else if(k==="mat"){p.mat=inp.value;}
+        else if(k==="qty"){p[k]=Math.max(1,Math.round(+inp.value||1));}
         else {p[k]=inp.value===""?0:Number(inp.value);}
+        commitDebounced();
         draw();
         // 更新列表标签中的 2D/3D
         renderListTags();
       });
     });
-    partForm.querySelectorAll("[data-hole-cx],[data-hole-cy],[data-hole-r]").forEach(()=>{});
+    // 孔阵列生成器
+    const arrMode=partForm.querySelector('[data-array="mode"]');
+    if(arrMode){
+      arrMode.addEventListener("change",()=>{
+        partForm.querySelectorAll("[data-array-fields]").forEach(f=>{
+          f.hidden=f.dataset.arrayFields!==arrMode.value;
+        });
+      });
+      const av=k=>{const el=partForm.querySelector(`[data-array="${k}"]`);return el?Number(el.value):0;};
+      partForm.querySelector('[data-array="gen"]').addEventListener("click",()=>{
+        p.holes=p.holes||[];
+        const r=Math.max(av("r")||5,0.1);
+        if(arrMode.value==="rect"){
+          const rows=Math.max(1,Math.round(av("rows"))), cols=Math.max(1,Math.round(av("cols")));
+          const dx=av("dx"), dy=av("dy");
+          const ccx=(+p.x||0)+(+p.w||0)/2, ccy=(+p.y||0)+(+p.h||0)/2;
+          for(let ri=0;ri<rows;ri++)for(let ci=0;ci<cols;ci++)
+            p.holes.push({cx:r4(ccx+(ci-(cols-1)/2)*dx),cy:r4(ccy+(ri-(rows-1)/2)*dy),r:r4(r)});
+        }else{
+          const n=Math.max(1,Math.round(av("n"))), R=av("R"), acx=av("cx"), acy=av("cy");
+          for(let i=0;i<n;i++){const a=2*Math.PI*i/n;
+            p.holes.push({cx:r4(acx+R*Math.cos(a)),cy:r4(acy+R*Math.sin(a)),r:r4(r)});}
+        }
+        commit();renderForm();draw();
+        toast(`已生成阵列孔（共 ${p.holes.length} 个）`);
+      });
+    }
     partForm.querySelectorAll("button[data-hole-act]").forEach(b=>{
       b.addEventListener("click",()=>{
         const act=b.dataset.holeAct;
         if(act==="add"){p.holes=p.holes||[];p.holes.push({cx:0,cy:0,r:5});}
         else if(act==="del"){p.holes.splice(+b.dataset.idx,1);}
-        renderForm();draw();
+        commit();renderForm();draw();
       });
     });
     partForm.querySelectorAll("[data-hk]").forEach(inp=>{
       inp.addEventListener("input",()=>{
         const idx=+inp.dataset.idx, sub=inp.dataset.hk;
-        p.holes[idx][sub]=Number(inp.value);draw();
+        p.holes[idx][sub]=Number(inp.value);commitDebounced();draw();
       });
     });
   }
@@ -1205,6 +1492,32 @@ const CadCore = (function(){
         <button class="icon-btn del" data-hole-act="del" data-idx="${i}">✕</button>
       </div>`;
     });
+    // 阵列孔生成器：矩形阵列 / 圆周阵列，一键批量追加孔位
+    const ccx=r4((+p.x||0)+(+p.w||0)/2), ccy=r4((+p.y||0)+(+p.h||0)/2);
+    s+=`<div class="array-box">
+      <div class="array-head"><span>阵列孔生成器</span>
+        <select data-array="mode" style="margin-left:auto">
+          <option value="rect">矩形阵列</option>
+          <option value="circ">圆周阵列</option>
+        </select>
+      </div>
+      <div class="array-fields" data-array-fields="rect">
+        <label>行 <input type="number" data-array="rows" value="2" min="1"></label>
+        <label>列 <input type="number" data-array="cols" value="2" min="1"></label>
+        <label>ΔX <input type="number" data-array="dx" value="40"></label>
+        <label>ΔY <input type="number" data-array="dy" value="30"></label>
+      </div>
+      <div class="array-fields" data-array-fields="circ" hidden>
+        <label>数量 <input type="number" data-array="n" value="6" min="1"></label>
+        <label>半径 R <input type="number" data-array="R" value="45"></label>
+        <label>中心 X <input type="number" data-array="cx" value="${ccx}"></label>
+        <label>中心 Y <input type="number" data-array="cy" value="${ccy}"></label>
+      </div>
+      <div class="array-foot">
+        <label>孔径 r <input type="number" data-array="r" value="5" min="0.1"></label>
+        <button class="btn sm primary" data-array="gen">生成</button>
+      </div>
+    </div>`;
     return s;
   }
   function renderListTags(){
@@ -1215,10 +1528,110 @@ const CadCore = (function(){
     });
   }
 
-  // ---------- 绘制 ----------
-  function fitAndDraw(ctx,W,H,items,proj){
-    // items: 需要参与 bbox 的点集；proj(point)->[x,y] 当前坐标
-    return null;
+  // 图例即图层开关：点击隐藏 / 显示该图层（Part / Holes / Center / Dim / Frame …）
+  const LAYER_ORDER=["Part","Holes","Center","Hidden","Dim","Text","Frame"];
+  const LAYER_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",Text:"#c026d3",Frame:"#5b6472"};
+  function updateLayerUI(COL,prims){
+    if(!legend)return;
+    const hid=state.hidden||{};
+    const cols=COL||LAYER_COL;
+    const seen=new Set();
+    (prims||[]).forEach(p=>{if(p.layer)seen.add(p.layer);});
+    if(state.titleBlock)seen.add("Frame");
+    // 已隐藏的图层仍保留在列表里（划线），否则关掉后就再也点不回来
+    const order=LAYER_ORDER.filter(k=>seen.has(k)||hid[k]);
+    legend.innerHTML=order.length?order.map(k=>
+      `<span data-layer="${k}" class="${hid[k]?"off":""}" title="点击${hid[k]?"显示":"隐藏"} ${k} 图层"><i style="background:${cols[k]||"#888"}"></i>${k}</span>`
+    ).join(""):`<span style="color:var(--ink-2)">无图元</span>`;
+    legend.querySelectorAll("[data-layer]").forEach(el=>{
+      el.addEventListener("click",()=>{
+        const k=el.dataset.layer;
+        state.hidden=state.hidden||{};
+        if(state.hidden[k])delete state.hidden[k];else state.hidden[k]=true;
+        commit();draw();
+      });
+    });
+  }
+
+  // ---------- 2D 交互辅助：位置键 / 栅格吸附 / 命中测试 ----------
+  // 位置键：板 / 支架用 x,y（左下角），其余零件用 cx,cy（中心）——与 partCenter 一致
+  const posKeys=p=>(p.type==="plate"||p.type==="bracket")?["x","y"]:["cx","cy"];
+  // 栅格步长取「整数级」数列（1/2/5/10 ×10ⁿ），屏幕上约 26px 一格，与背景网格同量级
+  function gridStep(scale){
+    const target=26/Math.max(scale,1e-9);
+    const p=Math.pow(10,Math.floor(Math.log10(target)));
+    const n=target/p;
+    return p*(n<1.5?1:n<3.5?2:n<7.5?5:10);
+  }
+  const snapTo=(v,step)=>step>0?Math.round(v/step)*step:v;
+  const snapOn=()=>!(snapChk&&!snapChk.checked);
+  // 把图元展开成屏幕坐标线段（附带所属零件 id），供命中测试使用
+  function primSegs(prims,scale,W,H){
+    const tf=(x,y)=>[W/2+(x-view2d.cx0)*scale,H/2-(y-view2d.cy0)*scale];
+    const segs=[];
+    for(const p of prims){
+      if(!p._pid)continue;                          // 图框 / 标题栏不属于任何零件，不可拖动
+      if(p.kind==="line")segs.push([tf(...p.p1),tf(...p.p2),p._pid]);
+      else if(p.kind==="polyline"){
+        const q=p.points.map(pt=>tf(...pt)),n=p.closed?q.length:q.length-1;
+        for(let i=0;i<n;i++)segs.push([q[i],q[(i+1)%q.length],p._pid]);
+      } else if(p.kind==="circle"){
+        const N=28,c=tf(...p.center),r=p.radius*scale;
+        for(let i=0;i<N;i++){const a0=2*Math.PI*i/N,a1=2*Math.PI*(i+1)/N;
+          segs.push([[c[0]+r*Math.cos(a0),c[1]+r*Math.sin(a0)],
+                     [c[0]+r*Math.cos(a1),c[1]+r*Math.sin(a1)],p._pid]);}
+      } else if(p.kind==="arc"){
+        const N=Math.max(4,Math.ceil(Math.abs(p.a2-p.a1)/12)),c=tf(...p.center),r=p.radius*scale;
+        for(let i=0;i<N;i++){const b0=(p.a1+(p.a2-p.a1)*i/N)*D2R,b1=(p.a1+(p.a2-p.a1)*(i+1)/N)*D2R;
+          segs.push([[c[0]+r*Math.cos(b0),c[1]-r*Math.sin(b0)],
+                     [c[0]+r*Math.cos(b1),c[1]-r*Math.sin(b1)],p._pid]);}
+      } else if(p.kind==="dim"){
+        const ang=(p.angle||0)*D2R,perp=[-Math.sin(ang),Math.cos(ang)];
+        const off=(p.meas[0]-p.p1[0])*perp[0]+(p.meas[1]-p.p1[1])*perp[1];
+        const d1=[p.p1[0]+perp[0]*off,p.p1[1]+perp[1]*off],d2=[p.p2[0]+perp[0]*off,p.p2[1]+perp[1]*off];
+        segs.push([tf(...d1),tf(...d2),p._pid]);     // 尺寸线
+        segs.push([tf(...p.p1),tf(...d1),p._pid]);   // 延伸线
+        segs.push([tf(...p.p2),tf(...d2),p._pid]);
+      }
+    }
+    return segs;
+  }
+  const distSeg=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],L=dx*dx+dy*dy;
+    let t=L?((p[0]-a[0])*dx+(p[1]-a[1])*dy)/L:0;t=t<0?0:t>1?1:t;
+    return Math.hypot(p[0]-(a[0]+t*dx),p[1]-(a[1]+t*dy));};
+  // 返回屏幕距离最近且在 tol 像素内的零件 id
+  function hitPart(prims,px,py,scale,W,H,tol){
+    let best=tol,pid=null;
+    for(const [a,b,id] of primSegs(prims,scale,W,H)){
+      const d=distSeg([px,py],a,b);
+      if(d<best){best=d;pid=id;}
+    }
+    return pid;
+  }
+
+  // ---------- 视图状态 ----------
+  // 2D：k=每模型单位像素数，(cx0,cy0)=画布中心对应的模型坐标；auto=自动适应
+  const view2d={k:1,cx0:0,cy0:0,auto:true};
+  // 3D：az/el 相机方位角与仰角（弧度），k=缩放（null=自动适应）
+  const view3d={az:-135*D2R,el:30*D2R,k:null,fitK:1};
+  const geo3d={key:null,tris:null,n:0};
+  // 最近一次 2D 绘制用的图元（命中测试复用，避免每次鼠标移动都重建几何）
+  let lastPrims=[];
+  let lastScale=1;
+  // 3D 三角面缓存（key 未变则复用，避免旋转时重复做耳切/桥接）
+  function tris3d(){
+    const key=JSON.stringify([state.parts,state.explode]);
+    if(geo3d.key===key&&geo3d.tris)return geo3d;
+    const solids=CadCore.buildSolidContours(state);
+    const tris=[],solidOf=[];
+    solids.forEach((s,si)=>{const f=CadCore.solidFacets(s);for(const t of f){tris.push(t);solidOf.push(si);}});
+    geo3d.key=key;geo3d.tris=tris;geo3d.solidOf=solidOf;geo3d.n=solids.length;
+    return geo3d;
+  }
+  function resetView(){
+    if(activeTab==="2d")view2d.auto=true;
+    else{view3d.az=-135*D2R;view3d.el=30*D2R;view3d.k=null;}
+    draw();
   }
   function draw(){
     const dpr=window.devicePixelRatio||1;
@@ -1226,12 +1639,14 @@ const CadCore = (function(){
     cv.width=W*dpr;cv.height=H*dpr;
     const ctx=cv.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
     ctx.clearRect(0,0,W,H);
+    viewHint.textContent=activeTab==="2d"?"拖零件移动 · 拖空白平移 · 滚轮缩放":"拖拽旋转 · 滚轮缩放";
     if(activeTab==="2d")draw2D(ctx,W,H);else draw3D(ctx,W,H);
   }
 
   function draw2D(ctx,W,H){
     const prims=CadCore.buildPrimitives(state);
-    if(prims.length===0){statHint.textContent="";return;}
+    lastPrims=prims;
+    if(prims.length===0){statHint.textContent="没有可见图元";updateLayerUI(null,prims);return;}
     // bbox
     let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
     const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
@@ -1251,12 +1666,16 @@ const CadCore = (function(){
       }
     });
     const pad=20,bw=Math.max(maxX-minX,1),bh=Math.max(maxY-minY,1);
-    const scale=Math.min((W-2*pad)/bw,(H-2*pad)/bh);
-    const cx0=(minX+maxX)/2,cy0=(minY+maxY)/2;
-    const tf=(x,y)=>[W/2+(x-cx0)*scale,H/2-(y-cy0)*scale];
+    if(view2d.auto){
+      view2d.k=Math.min((W-2*pad)/bw,(H-2*pad)/bh);
+      view2d.cx0=(minX+maxX)/2;view2d.cy0=(minY+maxY)/2;
+    }
+    const scale=view2d.k>0?view2d.k:1;
+    lastScale=scale;
+    const tf=(x,y)=>[W/2+(x-view2d.cx0)*scale,H/2-(y-view2d.cy0)*scale];
     const dark=document.body.classList.contains("theme-dark");
-    const COL=dark?{Part:"#e6e8eb",Holes:"#ff6b6e",Center:"#ffd43b",Hidden:"#69db7c",Dim:"#2dd4bf",Text:"#e879f9"}:
-                   {Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",Text:"#c026d3"};
+    const COL=dark?{Part:"#e6e8eb",Holes:"#ff6b6e",Center:"#ffd43b",Hidden:"#69db7c",Dim:"#2dd4bf",Text:"#e879f9",Frame:"#c7ccd4"}:
+                   {Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",Text:"#c026d3",Frame:"#5b6472"};
     const colOf=l=>COL[l]||"#555";
     ctx.lineWidth=1.4;ctx.font="12px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";
     const disp=v=>String(v).replace(/%%C/g,"⌀").replace(/%%D/g,"°").replace(/%%P/g,"±");
@@ -1264,10 +1683,15 @@ const CadCore = (function(){
       ctx.strokeStyle=colOf(p.layer);ctx.fillStyle=colOf(p.layer);
       if(p.kind==="line"){const a=tf(...p.p1),b=tf(...p.p2);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
       else if(p.kind==="circle"){const c=tf(...p.center);ctx.beginPath();ctx.arc(c[0],c[1],p.radius*scale,0,7);ctx.stroke();}
-      else if(p.kind==="arc"){const c=tf(...p.center);ctx.beginPath();ctx.arc(c[0],c[1],p.radius*scale,p.a1*D2R,-p.a2*D2R,false);ctx.stroke();}
+      else if(p.kind==="arc"){const c=tf(...p.center);
+        // 模型角 θ（y 向上）映射到画布角 φ = −θ（画布 y 向下）。模型 CCW 弧
+        // 在屏幕上表现为角度递减，因此起止角取负号且 anticlockwise=true。
+        ctx.beginPath();ctx.arc(c[0],c[1],p.radius*scale,-p.a1*D2R,-p.a2*D2R,true);ctx.stroke();}
       else if(p.kind==="polyline"){ctx.beginPath();p.points.forEach((pt,i)=>{const q=tf(...pt);i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});if(p.closed)ctx.closePath();ctx.stroke();}
       else if(p.kind==="point"){const a=tf(...p.p);ctx.fillRect(a[0]-2,a[1]-2,4,4);}
-      else if(p.kind==="text"){const a=tf(...p.p);ctx.fillText(disp(p.value),a[0],a[1]);}
+      else if(p.kind==="text"){const a=tf(...p.p);
+        ctx.textAlign=p.align==="start"?"left":p.align==="end"?"right":"center";
+        ctx.fillText(disp(p.value),a[0],a[1]);ctx.textAlign="center";}
       else if(p.kind==="dim"){
         const [x1,y1]=p.p1,[x2,y2]=p.p2,ang=(p.angle||0)*D2R;
         const dir=[Math.cos(ang),Math.sin(ang)],perp=[-Math.sin(ang),Math.cos(ang)];
@@ -1292,65 +1716,84 @@ const CadCore = (function(){
         ctx.lineWidth=1.4;
       }
     });
-    legend.innerHTML=`<span><i style="background:${COL.Part}"></i>Part</span><span><i style="background:${COL.Holes}"></i>Holes</span>
-      <span><i style="background:${COL.Center}"></i>Center</span><span><i style="background:${COL.Dim}"></i>Dim</span>`;
+    updateLayerUI(COL,prims);
     statHint.textContent=`零件 ${state.parts.length} · 图元 ${prims.length}`;
   }
-
-  function draw3D(ctx,W,H){
-    const solids=CadCore.buildSolidContours(state);
-    const dark=document.body.classList.contains("theme-dark");
-    const stroke3d=dark?"#e6e8eb":"#1f2329";
-    if(solids.length===0){ctx.fillStyle=dark?"#9aa4b2":"#6b7280";ctx.font="14px sans-serif";ctx.textAlign="center";
-      ctx.fillText("没有开启 3D 的零件（勾选零件「出 3D」）",W/2,H/2);statHint.textContent="";legend.innerHTML="";return;}
-    const cos30=Math.cos(Math.PI/6),sin30=Math.sin(Math.PI/6);
-    const iso=(x,y,z)=>[(x-y)*cos30,(x+y)*sin30-z];
+  // 把实体三角面投影到视图空间，完成背面剔除 / 着色 / 远近排序。
+  // 独立成函数是为了让自动化测试能直接校验「最终可见面集合」而不必逐像素比对。
+  function viewFaces(tris,W,H,dark,solidOf){
+    // 正交相机：az / el 决定右(R)、上(U)、前(F) 三个视图基向量
+    const ca=Math.cos(view3d.az),sa=Math.sin(view3d.az),ce=Math.cos(view3d.el),se=Math.sin(view3d.el);
+    const R=[-sa,ca,0], U=[-ca*se,-sa*se,ce], F=[ca*ce,sa*ce,se];
+    const pr=p=>[p[0]*R[0]+p[1]*R[1]+p[2]*R[2], p[0]*U[0]+p[1]*U[1]+p[2]*U[2], p[0]*F[0]+p[1]*F[1]+p[2]*F[2]];
+    const V=tris.map(t=>t.map(pr));
     let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
-    const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
-    solids.forEach(s=>{const all=[s.outer].concat(s.holes);
-      all.forEach(loop=>loop.forEach(pt=>{const q=iso(pt[0],pt[1],s.thick);acc(q[0],q[1]);const r=iso(pt[0],pt[1],0);acc(r[0],r[1]);}));
-      if(s.cone){const a=iso(s.apex[0],s.apex[1],s.apex[2]);acc(a[0],a[1]);}});
+    for(const t of V)for(const v of t){if(v[0]<minX)minX=v[0];if(v[0]>maxX)maxX=v[0];if(v[1]<minY)minY=v[1];if(v[1]>maxY)maxY=v[1];}
     const pad=30,bw=Math.max(maxX-minX,1),bh=Math.max(maxY-minY,1);
-    const scale=Math.min((W-2*pad)/bw,(H-2*pad)/bh)*0.95;
-    const cx0=(minX+maxX)/2,cy0=(minY+maxY)/2;
-    const tf=(x,y)=>[W/2+(x-cx0)*scale,H/2-(y-cy0)*scale];
-    ctx.strokeStyle=stroke3d;ctx.lineWidth=1.2;
-    solids.forEach(s=>{
-      if(s.cone){
-        const a=tf(...iso(s.apex[0],s.apex[1],s.apex[2]));
-        const drawBase=z=>{ctx.beginPath();s.outer.forEach((pt,i)=>{const q=tf(...iso(pt[0],pt[1],z));i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});ctx.closePath();ctx.stroke();};
-        drawBase(0);
-        const stepO=Math.max(1,Math.floor(s.outer.length/26));
-        for(let i=0;i<s.outer.length;i+=stepO){const b=tf(...iso(s.outer[i][0],s.outer[i][1],0));
-          ctx.beginPath();ctx.moveTo(b[0],b[1]);ctx.lineTo(a[0],a[1]);ctx.stroke();}
-        return;
-      }
-      if(s.frustum){
-        const bot=s.outer;
-        const top=bot.map(pt=>{const a=Math.atan2(pt[1]-s.cy,pt[0]-s.cx);return [s.cx+s.r2*Math.cos(a),s.cy+s.r2*Math.sin(a)];});
-        const drawLoopZ=(loop,z)=>{ctx.beginPath();loop.forEach((pt,i)=>{const q=tf(...iso(pt[0],pt[1],z));i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});ctx.closePath();ctx.stroke();};
-        drawLoopZ(bot,0);drawLoopZ(top,s.thick);
-        const stepO=Math.max(1,Math.floor(bot.length/26));
-        for(let i=0;i<bot.length;i+=stepO){const a=tf(...iso(bot[i][0],bot[i][1],0)),b=tf(...iso(top[i][0],top[i][1],s.thick));
-          ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
-        return;
-      }
-      const drawLoop=(loop,z)=>{ctx.beginPath();loop.forEach((pt,i)=>{const q=tf(...iso(pt[0],pt[1],z));i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});ctx.closePath();ctx.stroke();};
-      drawLoop(s.outer,s.thick);drawLoop(s.outer,0);
-      s.holes.forEach(h=>{drawLoop(h,s.thick);drawLoop(h,0);});
-      // 竖直线（稀疏）
-      const stepO=Math.max(1,Math.floor(s.outer.length/26));
-      const vert=(loop,z1,z2)=>{for(let i=0;i<loop.length;i+=stepO){const a=tf(...iso(loop[i][0],loop[i][1],z1)),b=tf(...iso(loop[i][0],loop[i][1],z2));
-        ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}};
-      vert(s.outer,s.thick,0);
-      const stepH=Math.max(1,Math.floor(32/8));
-      s.holes.forEach(h=>{for(let i=0;i<h.length;i+=Math.max(1,Math.floor(h.length/16))){
-        const a=tf(...iso(h[i][0],h[i][1],s.thick)),b=tf(...iso(h[i][0],h[i][1],0));
-        ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}});
+    const fitK=Math.min((W-2*pad)/bw,(H-2*pad)/bh)*0.95;
+    view3d.fitK=fitK;                                   // 供滚轮缩放作为基准
+    const k=(view3d.k==null?fitK:view3d.k)||1;
+    const cx0=(minX+maxX)/2, cy0=(minY+maxY)/2;
+    const toS=v=>[W/2+(v[0]-cx0)*k, H/2-(v[1]-cy0)*k];
+    // 视图空间光照：环境光 + 漫反射
+    const L=[-0.35,0.55,0.76];
+    const base=dark?[96,126,166]:[150,174,204];
+    const faces=[];
+    V.forEach((t,i)=>{
+      const a=t[0],b=t[1],c=t[2];
+      // 背面剔除：实体是闭合流形且法向朝外，背向观察者的面必然被正面遮挡。
+      // 不做剔除时，按重心深度排序会让「近处底面」压住「远处顶面」，
+      // 在平板类零件上表现为顶面上一片片暗色楔形斑块。
+      const cross2=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+      if(cross2<=0)return;
+      const u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]], w=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
+      const n=[u[1]*w[2]-u[2]*w[1], u[2]*w[0]-u[0]*w[2], u[0]*w[1]-u[1]*w[0]];
+      const nl=Math.hypot(n[0],n[1],n[2]);
+      // 退化面（面积≈0）：法线方向无意义，会退化成最暗档并把描边画成长暗线，直接丢弃
+      if(!(nl>1e-9))return;
+      const nn=[n[0]/nl,n[1]/nl,n[2]/nl];
+      const nz=nn[2]<0?[-nn[0],-nn[1],-nn[2]]:nn;       // 兜底：法线统一朝观察者
+      const d=Math.max(0,nz[0]*L[0]+nz[1]*L[1]+nz[2]*L[2]);
+      const sh=0.30+0.70*d;
+      const col=`rgb(${Math.round(base[0]*sh)},${Math.round(base[1]*sh)},${Math.round(base[2]*sh)})`;
+      const s=tris[i], zs=[s[0][2],s[1][2],s[2][2]];
+      const flat=Math.abs(zs[0]-zs[1])<1e-9&&Math.abs(zs[1]-zs[2])<1e-9;
+      faces.push({i, z:(a[2]+b[2]+c[2])/3, p:[toS(a),toS(b),toS(c)], col, shade:sh,
+        kind:flat?(zs[0]>0?"top":"bot"):"wall"});
     });
-    legend.innerHTML=`<span><i style="background:${stroke3d}"></i>等轴测线框（顶/底轮廓+侧壁）</span>`;
-    let faces=0;solids.forEach(s=>{faces+=(1+s.holes.length)*2;});
-    statHint.textContent=`3D 实体 ${solids.length}`;
+    // 分组排序：实体之间按平均深度「远 → 近」；
+    // 同一实体内部先画侧壁、再画端面。端面是大平面，若与侧壁一起按重心深度排序，
+    // 孔壁（延伸到端面平面之下、投影会压住孔口下缘）会盖在端面上，形成孔边暗斑。
+    const groups=new Map();
+    faces.forEach(f=>{const k=(solidOf&&solidOf[f.i]!=null)?solidOf[f.i]:0;
+      let g=groups.get(k);if(!g){g=[];groups.set(k,g);}g.push(f);});
+    const gArr=[];
+    groups.forEach(fs=>gArr.push({fs,d:fs.reduce((s,f)=>s+f.z,0)/fs.length}));
+    gArr.sort((x,y)=>x.d-y.d);
+    const out=[];
+    for(const g of gArr){
+      const walls=g.fs.filter(f=>f.kind==="wall").sort((x,y)=>x.z-y.z);
+      const caps=g.fs.filter(f=>f.kind!=="wall").sort((x,y)=>x.z-y.z);
+      for(const f of walls)out.push(f);
+      for(const f of caps)out.push(f);
+    }
+    return {faces:out,fitK,k,cx0,cy0};
+  }
+  function draw3D(ctx,W,H){
+    lastPrims=[];
+    const dark=document.body.classList.contains("theme-dark");
+    const g=tris3d(), tris=g.tris;
+    if(!g.n||!tris.length){ctx.fillStyle=dark?"#9aa4b2":"#6b7280";ctx.font="14px sans-serif";ctx.textAlign="center";
+      ctx.fillText("没有开启 3D 的零件（勾选零件「出 3D」）",W/2,H/2);statHint.textContent="";legend.innerHTML="";return;}
+    const {faces}=viewFaces(tris,W,H,dark,g.solidOf);
+    for(const f of faces){
+      ctx.fillStyle=f.col;ctx.strokeStyle=f.col;ctx.lineWidth=0.6;
+      ctx.beginPath();ctx.moveTo(f.p[0][0],f.p[0][1]);ctx.lineTo(f.p[1][0],f.p[1][1]);ctx.lineTo(f.p[2][0],f.p[2][1]);
+      ctx.closePath();ctx.fill();ctx.stroke();
+    }
+    const edge=dark?"#8fa3bd":"#46586e";
+    legend.innerHTML=`<span><i style="background:${edge}"></i>实体着色 · 拖拽旋转</span>`;
+    statHint.textContent=`3D 实体 ${g.n} · 面 ${tris.length}`;
   }
 
   // ---------- 导出 ----------
@@ -1404,25 +1847,151 @@ const CadCore = (function(){
   });
   function loadSpec(sp){
     state.docName=sp.name||"未命名图纸";state.units=sp.units||"mm";state.titleBlock=!!sp.title_block;
+    state.explode=+sp.explode||0;
+    // 标题栏内容 / 图层开关（旧 spec 没有这两个字段时回落到默认值）
+    const tb=defaultTb();
+    if(sp.tb&&typeof sp.tb==="object")for(const k in tb)if(sp.tb[k]!==undefined&&sp.tb[k]!==null)tb[k]=String(sp.tb[k]);
+    state.tb=tb;
+    state.hidden={};
+    if(sp.hidden&&typeof sp.hidden==="object")for(const k in sp.hidden)if(sp.hidden[k])state.hidden[k]=true;
     state.parts=(sp.parts||[]).map(p=>{
       const np=defaultPart(p.type||"flange");
-      Object.assign(np,{cx:p.cx,cy:p.cy,od:p.od,id:p.id,boltCircle:p.boltCircle,boltR:p.boltR,nBolts:p.nBolts,
-        module:p.module,teeth:p.teeth,holeR:p.holeR,x:p.x,y:p.y,w:p.w,h:p.h,t:p.t,
-        r:p.r,kw:p.kw,kd:p.kd,
-        s:p.s,k:p.k,l:p.l,m:p.m,D:p.D,B:p.thick,rot:p.rot||0,qty:p.qty||1,
-        holes:p.holes||[],thick:p.thick||12,
-        out2d:p.out2d!==false,out3d:p.out3d===true,autoDim:p.autoDim!==false,_name:p._name||TYPE_LABEL[p.type]||""});
+      // 只覆盖 spec 中真正给出的字段，避免把默认值写成 undefined
+      for(const k in p){
+        const v=p[k];
+        if(v===undefined||v===null||k==="type"||k==="_id")continue;
+        if(k==="holes"){np.holes=(Array.isArray(v)?v:[]).map(o=>({cx:+o.cx||0,cy:+o.cy||0,r:+o.r||0}));continue;}
+        if(k==="out2d"){np.out2d=v!==false;continue;}
+        if(k==="out3d"){np.out3d=v===true;continue;}
+        if(k==="autoDim"){np.autoDim=v!==false;continue;}
+        if(k==="qty"){np.qty=Math.max(1,Math.round(+v||1));continue;}
+        if(k==="rot"){np.rot=+v||0;continue;}
+        if(k==="_name"){np._name=String(v);continue;}
+        if(k==="B"){np.thick=+v||np.thick;continue;}   // 兼容 specFromState 的 bearing B 字段
+        if(k==="title_block")continue;
+        np[k]=v;
+      }
+      if(!(np.thick>0))np.thick=12;
+      if(!(np.qty>=1))np.qty=1;
       return np;
     });
     selectedId=state.parts[0]?state.parts[0]._id:null;
-    $("docName").value=state.docName;$("units").value=state.units;$("titleBlock").checked=state.titleBlock;
+    syncHeader();
     render();mask.classList.remove("show");
+    commit();
+  }
+  // 把 state 的文档级字段同步回顶部控件
+  function syncHeader(){
+    $("docName").value=state.docName;
+    $("units").value=state.units;
+    $("titleBlock").checked=!!state.titleBlock;
+    const sl=$("explode");if(sl)sl.value=Math.round((state.explode||0)*100);
+  }
+
+  // ---------- 撤销 / 重做 ----------
+  let hist=[],hi=-1,histTimer=null;
+  const snapshot=()=>JSON.stringify({docName:state.docName,units:state.units,titleBlock:state.titleBlock,
+    explode:state.explode,tb:state.tb||{},hidden:state.hidden||{},parts:state.parts});
+  // 工具栏按钮状态：栈底不可撤销、栈顶不可重做
+  function updateUndoUI(){
+    if(undoBtn)undoBtn.disabled=hi<=0;
+    if(redoBtn)redoBtn.disabled=hi<0||hi>=hist.length-1;
+  }
+  function commit(){
+    const s=snapshot();
+    if(hi>=0&&hist[hi]===s){updateUndoUI();return;}
+    hist=hist.slice(0,hi+1);hist.push(s);hi=hist.length-1;
+    if(hist.length>100){hist.shift();hi--;}
+    saveDraft();updateUndoUI();
+  }
+  function commitDebounced(){clearTimeout(histTimer);histTimer=setTimeout(commit,400);}
+  function restore(s){
+    const o=JSON.parse(s);
+    state.docName=o.docName;state.units=o.units;state.titleBlock=o.titleBlock;
+    state.explode=o.explode;state.parts=o.parts;
+    state.tb=o.tb||defaultTb();state.hidden=o.hidden||{};
+    if(!state.parts.some(p=>p._id===selectedId))selectedId=state.parts[0]?state.parts[0]._id:null;
+    syncHeader();render();updateUndoUI();
+  }
+  function undo(){
+    if(hi<=0){toast("没有可撤销的操作");updateUndoUI();return;}
+    hi--;restore(hist[hi]);toast("已撤销");
+  }
+  function redo(){
+    if(hi<0||hi>=hist.length-1){toast("没有可重做的操作");updateUndoUI();return;}
+    hi++;restore(hist[hi]);toast("已重做");
+  }
+
+  // 选中零件的复制 / 删除（供工具栏与快捷键复用）
+  function clonePart(idx){
+    if(idx<0||idx>=state.parts.length)return null;
+    const p=state.parts[idx];
+    const c=JSON.parse(JSON.stringify(p));c._id=UID();
+    c._name=(p._name||TYPE_LABEL[p.type])+" 副本";
+    if(c.type==="plate"||c.type==="bracket"){c.x=(+c.x||0)+20;c.y=(+c.y||0)+20;}
+    else{c.cx=(+c.cx||0)+20;c.cy=(+c.cy||0)+20;}
+    state.parts.splice(idx+1,0,c);selectedId=c._id;
+    return c;
+  }
+  function selectedIndex(){return state.parts.findIndex(p=>p._id===selectedId);}
+  function deleteSelected(){
+    const i=selectedIndex();if(i<0){toast("先选中一个零件");return;}
+    state.parts.splice(i,1);selectedId=state.parts[0]?state.parts[0]._id:null;
+    commit();render();toast("已删除零件");
+  }
+  function duplicateSelected(){
+    const i=selectedIndex();if(i<0){toast("先选中一个零件");return;}
+    clonePart(i);commit();render();toast("已复制零件");
+  }
+  window.addEventListener("keydown",e=>{
+    const tag=(e.target.tagName||"").toLowerCase();
+    const inField=tag==="input"||tag==="textarea"||tag==="select";
+    const modalOpen=!!document.querySelector(".modal-mask.show");
+    if(e.key==="Escape"){
+      if(modalOpen){
+        document.querySelectorAll(".modal-mask.show").forEach(m=>m.classList.remove("show"));
+        if(inField)e.target.blur();
+        return;
+      }
+      abortInteraction();                    // 拖动/平移中按 Esc：放弃本次交互
+      if(inField)e.target.blur();
+      return;
+    }
+    // 弹窗打开时，屏蔽撤销/复制/删除等全局快捷键，避免误操作底层数据
+    if(modalOpen||inField)return;
+    const k=(e.key||"").toLowerCase();
+    if((e.ctrlKey||e.metaKey)&&k==="z"){
+      e.preventDefault();
+      if(abortInteraction())return;          // 拖动未落定时，Ctrl+Z 先取消这次拖动
+      if(e.shiftKey)redo();else undo();
+    }
+    else if((e.ctrlKey||e.metaKey)&&k==="y"){e.preventDefault();redo();}
+    else if((e.ctrlKey||e.metaKey)&&k==="d"){e.preventDefault();duplicateSelected();}
+    else if(e.key==="Delete"||e.key==="Backspace"){e.preventDefault();deleteSelected();}
+  });
+
+  if(undoBtn)undoBtn.addEventListener("click",undo);
+  if(redoBtn)redoBtn.addEventListener("click",redo);
+
+  // 单位切换：把全部几何量按 旧单位→新单位 换算（以 mm 为基准）
+  function convertUnits(oldU,newU){
+    const f=(UNIT_MM[oldU]||1)/(UNIT_MM[newU]||1);
+    if(!(f>0)||f===1)return;
+    state.parts.forEach(p=>{
+      DIM_KEYS.forEach(k=>{if(typeof p[k]==="number"&&isFinite(p[k]))p[k]=r4(p[k]*f);});
+      (p.holes||[]).forEach(o=>{o.cx=r4((+o.cx||0)*f);o.cy=r4((+o.cy||0)*f);o.r=r4((+o.r||0)*f);});
+    });
   }
 
   // ---------- 顶部/工具栏 ----------
-  $("docName").addEventListener("input",e=>state.docName=e.target.value);
-  $("units").addEventListener("change",e=>{state.units=e.target.value;draw();});
-  $("titleBlock").addEventListener("change",e=>state.titleBlock=e.target.checked);
+  $("docName").addEventListener("input",e=>{state.docName=e.target.value;commitDebounced();draw();});
+  $("units").addEventListener("change",e=>{
+    const oldU=state.units,newU=e.target.value;
+    convertUnits(oldU,newU);
+    state.units=newU;commit();render();
+    toast(`单位已切换为 ${newU}，几何与标注已换算`);
+  });
+  $("titleBlock").addEventListener("change",e=>{state.titleBlock=e.target.checked;commit();draw();});
   $("themeBtn").addEventListener("click",()=>{
     const dark=document.body.classList.toggle("theme-dark");
     localStorage.setItem("cad-theme",dark?"dark":"light");
@@ -1431,10 +2000,11 @@ const CadCore = (function(){
   });
   $("addBtn").addEventListener("click",()=>{
     const type=$("addType").value||"flange";
-    const p=defaultPart(type);state.parts.push(p);selectedId=p._id;render();
+    const p=defaultPart(type);state.parts.push(p);selectedId=p._id;commit();render();
   });
   $("demoBtn").addEventListener("click",()=>{state=demoState();selectedId=state.parts[0]._id;
-    $("docName").value=state.docName;$("units").value=state.units;render();toast("已载入示例");});
+    syncHeader();commit();render();toast("已载入示例");});
+  $("fitBtn").addEventListener("click",resetView);
   function renderLib(){
     const wrap=$("libBody");let h="";
     for(const type of ["bolt","nut","washer","bearing","pin","key"]){
@@ -1447,19 +2017,50 @@ const CadCore = (function(){
     wrap.innerHTML=h;
     wrap.querySelectorAll(".lib-add").forEach(b=>b.addEventListener("click",()=>{
       const type=b.dataset.type,sel=wrap.querySelector(`.lib-size[data-type="${type}"]`);
-      const p=gbPart(type,sel.value);state.parts.push(p);selectedId=p._id;render();
+      const p=gbPart(type,sel.value);state.parts.push(p);selectedId=p._id;commit();render();
       toast("已插入 "+p._name);
     }));
   }
   $("libBtn").addEventListener("click",()=>{renderLib();$("libMask").classList.add("show");});
   $("libClose").addEventListener("click",()=>$("libMask").classList.remove("show"));
 
+  // ---------- 标题栏内容编辑 ----------
+  function renderTbForm(){
+    if(!state.tb)state.tb=defaultTb();
+    const tb=state.tb;
+    $("tbForm").innerHTML=`
+      <div class="row"><label>图号</label><input type="text" id="tb_no" value="${esc(tb.no)}" placeholder="如 GB-2026-001"></div>
+      <div class="row"><label>材料</label><input type="text" id="tb_mat" value="${esc(tb.mat)}" placeholder="如 45 钢"></div>
+      <div class="row"><label>比例</label><input type="text" id="tb_scale" value="${esc(tb.scale||"1:1")}" placeholder="1:1"></div>
+      <div class="row"><label>设计</label><input type="text" id="tb_by" value="${esc(tb.by)}" placeholder="设计者"></div>
+      <div class="row"><label>日期</label><input type="text" id="tb_date" value="${esc(tb.date||today())}" placeholder="YYYY-MM-DD"></div>`;
+  }
+  $("tbBtn").addEventListener("click",()=>{
+    if(!state.titleBlock){
+      state.titleBlock=true;$("titleBlock").checked=true;commit();
+      toast("已自动开启「标题栏」");
+    }
+    renderTbForm();$("tbMask").classList.add("show");
+    const f=$("tb_no");if(f)f.focus();
+  });
+  $("tbClose").addEventListener("click",()=>$("tbMask").classList.remove("show"));
+  $("tbApply").addEventListener("click",()=>{
+    state.tb=state.tb||defaultTb();
+    state.tb.no=$("tb_no").value.trim();
+    state.tb.mat=$("tb_mat").value.trim();
+    state.tb.scale=$("tb_scale").value.trim()||"1:1";
+    state.tb.by=$("tb_by").value.trim();
+    state.tb.date=$("tb_date").value.trim()||today();
+    $("tbMask").classList.remove("show");
+    commit();draw();toast("标题栏已更新");
+  });
+
   // ---------- 物料清单 BOM + 质量估算 ----------
   function partSpec(p){
     const t=p.type;
     if(t==="flange")return `Ø${p.od} ID${p.id} ×${p.nBolts}`;
     if(t==="gear")return `m${p.module} z${p.teeth}`;
-    if(t==="plate")return `${p.w}×${p.h}`;
+    if(t==="plate")return `${p.w}×${p.h}${(+p.filletR||0)>0?` R${p.filletR}`:""}`;
     if(t==="bracket")return `${p.w}×${p.h}`;
     if(t==="shaft")return `Ø${(2*p.r).toFixed(0)} kw${p.kw}`;
     if(t==="tube")return `Ø${p.od}/Ø${p.id}`;
@@ -1471,45 +2072,56 @@ const CadCore = (function(){
     if(t==="key")return `${p.w}×${p.h}`;
     return "";
   }
+  // 单件材料密度：零件自选材料优先，否则用 BOM 面板的默认材料
+  function partDensity(p,fallback){
+    const m=+p.mat;
+    return (isFinite(m)&&m>0)?m:fallback;
+  }
   function renderBom(){
-    const mat=+$("bomMat").value;
+    const defMat=+$("bomMat").value;
     let rows="",totM=0;
     if(state.parts.length===0){$("bomBody").innerHTML='<div class="empty">还没有零件。</div>';return;}
     state.parts.forEach((p,i)=>{
       const qty=p.qty||1;const pr=CadCore.partVolume(p);
-      const V=pr.volume/1000;const m=V*mat*qty;totM+=m;
-      const Vt=V>0?V.toFixed(2):"无",Mt=V>0?m.toFixed(1):"无";
+      const mat=partDensity(p,defMat);
+      const V=pr.volume/1000;const unit=V*mat;const m=unit*qty;totM+=m;
+      const Vt=V>0?V.toFixed(2):"无",Ut=V>0?unit.toFixed(1):"无",Mt=V>0?m.toFixed(1):"无";
+      const mtxt=p.mat?`${matName(+p.mat)} ${mat}`:`<span style="color:var(--ink-2)">默认 ${defMat}</span>`;
       rows+=`<tr>
         <td>${i+1}</td>
         <td>${esc(p._name)||TYPE_LABEL[p.type]}</td>
         <td>${TYPE_LABEL[p.type]||p.type}</td>
+        <td>${mtxt}</td>
         <td class="mono">${partSpec(p)}</td>
         <td><input class="qty" data-i="${i}" type="number" min="1" value="${qty}"></td>
         <td class="mono">${Vt}</td>
-        <td class="mono">${Mt}</td>
+        <td class="mono">${Ut}</td>
         <td class="mono">${Mt}</td>
       </tr>`;
     });
     $("bomBody").innerHTML=`<table class="bom-tbl">
-      <thead><tr><th>#</th><th>名称</th><th>类型</th><th>主要规格</th><th>数量</th><th>体积 cm³</th><th>单件 g</th><th>合计 g</th></tr></thead>
+      <thead><tr><th>#</th><th>名称</th><th>类型</th><th>材料</th><th>主要规格</th><th>数量</th><th>体积 cm³</th><th>单件 g</th><th>合计 g</th></tr></thead>
       <tbody>${rows}</tbody>
-      <tfoot><tr class="tot"><td colspan="7">总质量（密度 ${mat} g/cm³）</td><td class="mono">${totM.toFixed(1)} g</td></tr></tfoot>
+      <tfoot><tr class="tot"><td colspan="8">总质量</td><td class="mono">${totM.toFixed(1)} g</td></tr></tfoot>
     </table>`;
     $("bomBody").querySelectorAll("input.qty").forEach(inp=>inp.addEventListener("input",()=>{
-      const i=+inp.dataset.i;state.parts[i].qty=Math.max(1,Math.round(+inp.value||1));renderBom();
+      const i=+inp.dataset.i;state.parts[i].qty=Math.max(1,Math.round(+inp.value||1));commitDebounced();renderBom();
     }));
   }
   function bomCsv(){
-    const mat=+$("bomMat").value;
-    const lines=["序号,名称,类型,主要规格,数量,体积_cm3,单件质量_g,合计质量_g"];
+    const defMat=+$("bomMat").value;
+    const lines=["序号,名称,类型,材料,主要规格,数量,体积_cm3,单件质量_g,合计质量_g"];
     let totM=0;
     state.parts.forEach((p,i)=>{
-      const qty=p.qty||1;const pr=CadCore.partVolume(p);const V=pr.volume/1000;const m=V*mat*qty;totM+=m;
+      const qty=p.qty||1;const pr=CadCore.partVolume(p);
+      const mat=partDensity(p,defMat);
+      const V=pr.volume/1000;const unit=V*mat;const m=unit*qty;totM+=m;
       const nm=JSON.stringify(p._name||TYPE_LABEL[p.type]||"");
-      lines.push(`${i+1},${nm},${JSON.stringify(TYPE_LABEL[p.type]||p.type)},${JSON.stringify(partSpec(p))},${qty},${V>0?V.toFixed(2):""},${V>0?m.toFixed(1):""},${V>0?m.toFixed(1):""}`);
+      const mt=JSON.stringify(p.mat?`${matName(+p.mat)} ${mat}`:`默认 ${defMat}`);
+      lines.push(`${i+1},${nm},${JSON.stringify(TYPE_LABEL[p.type]||p.type)},${mt},${JSON.stringify(partSpec(p))},${qty},${V>0?V.toFixed(2):""},${V>0?unit.toFixed(1):""},${V>0?m.toFixed(1):""}`);
     });
-    lines.push(`,,,"总质量",,,"${totM.toFixed(1)}"`);
-    return "﻿"+lines.join("\n");
+    lines.push(`,,,,"总质量",,,"${totM.toFixed(1)}"`);
+    return "\ufeff"+lines.join("\n");
   }
   $("bomBtn").addEventListener("click",()=>{renderBom();$("bomMask").classList.add("show");});
   $("bomClose").addEventListener("click",()=>$("bomMask").classList.remove("show"));
@@ -1517,14 +2129,14 @@ const CadCore = (function(){
   $("bomCsv").addEventListener("click",()=>{download((state.docName||"bom")+"_BOM.csv",bomCsv(),"text/csv;charset=utf-8");toast("已导出 BOM CSV");});
   $("bomCopy").addEventListener("click",()=>{navigator.clipboard.writeText(bomCsv()).then(()=>toast("BOM CSV 已复制"),()=>toast("复制失败"));});
 
-  $("explode").addEventListener("input",e=>{state.explode=(+e.target.value)/100;draw();});
+  $("explode").addEventListener("input",e=>{state.explode=(+e.target.value)/100;commitDebounced();draw();});
   let explodeAnim=null;
   $("explodePlay").addEventListener("click",()=>{
     if(explodeAnim){cancelAnimationFrame(explodeAnim);explodeAnim=null;}
     const slider=$("explode");let t0=null;const dur=2200;
     function step(ts){if(t0===null)t0=ts;let p=(ts-t0)/dur;if(p>1)p=1;
       const e=p<0.5?p*2:(1-p)*2;state.explode=e;slider.value=Math.round(e*100);draw();
-      if(p<1)explodeAnim=requestAnimationFrame(step);else explodeAnim=null;}
+      if(p<1)explodeAnim=requestAnimationFrame(step);else{explodeAnim=null;commit();}}
     explodeAnim=requestAnimationFrame(step);
   });
   document.querySelectorAll(".tab").forEach(t=>t.addEventListener("click",()=>{
@@ -1533,6 +2145,173 @@ const CadCore = (function(){
   }));
   $("modalFile").addEventListener("click",()=>$("fileInput").click());
 
+  // ---------- 视图交互：指针事件（鼠标 / 触摸 / 触控笔通用） ----------
+  // 2D：拖零件 = 移动（带栅格吸附），拖空白 = 平移，滚轮/捏合 = 缩放
+  // 3D：拖拽 = 旋转，滚轮/捏合 = 缩放
+  const ptrs=new Map();          // 当前按下的指针（支持双指捏合）
+  let drag=null, move=null, pinch=null;
+  const canvasSize=()=>[wrap.clientWidth,wrap.clientHeight];
+  const toScreen=(cx,cy)=>{const r=cv.getBoundingClientRect();return [cx-r.left,cy-r.top];};
+  function toModel(clientX,clientY){
+    const [W,H]=canvasSize(),k=view2d.k>0?view2d.k:1,[sx,sy]=toScreen(clientX,clientY);
+    return [view2d.cx0+(sx-W/2)/k, view2d.cy0-(sy-H/2)/k];
+  }
+  function setCoordHint(mx,my){
+    if(!coordHint)return;
+    if(activeTab!=="2d"){coordHint.innerHTML="";return;}
+    const step=gridStep(view2d.k>0?view2d.k:1);
+    coordHint.innerHTML=`X <b>${mx.toFixed(2)}</b>&nbsp; Y <b>${my.toFixed(2)}</b>`
+      +`<span class="${snapOn()?"snap-on":""}">栅格 ${step}</span>`;
+  }
+  // 拖动过程中同步左栏坐标输入框（不重建 DOM，避免打断拖拽）
+  function syncPosInputs(p){
+    posKeys(p).forEach(k=>{
+      const el=partForm.querySelector(`input[data-k="${k}"]`);
+      if(el&&document.activeElement!==el)el.value=p[k];
+    });
+  }
+  function hoverAt(e){
+    if(activeTab!=="2d"){if(coordHint)coordHint.innerHTML="";cv.classList.remove("movable");return;}
+    const [mx,my]=toModel(e.clientX,e.clientY);
+    setCoordHint(mx,my);
+    const [W,H]=canvasSize(),[sx,sy]=toScreen(e.clientX,e.clientY);
+    cv.classList.toggle("movable",!!hitPart(lastPrims,sx,sy,view2d.k>0?view2d.k:1,W,H,10));
+  }
+  function endMove(){
+    const m=move;move=null;
+    cv.classList.remove("movable");
+    if(!m)return;
+    const p=state.parts.find(q=>q._id===m.pid);
+    if(m.moved&&p){commit();render();toast(`已移动 ${p._name||""}：${m.keys[0]}=${p[m.keys[0]]} ${m.keys[1]}=${p[m.keys[1]]}`);}
+    else draw();
+  }
+  function cancelMove(){
+    if(!move)return;
+    const p=state.parts.find(q=>q._id===move.pid);
+    if(p){p[move.keys[0]]=move.orig[0];p[move.keys[1]]=move.orig[1];}
+    move=null;cv.classList.remove("movable");draw();toast("已取消移动");
+  }
+  // Esc / Ctrl+Z 中断当前交互：优先取消零件拖动，其次取消视图平移
+  function abortInteraction(){
+    if(!move&&!drag)return false;
+    if(move)cancelMove();
+    if(drag){drag=null;cv.classList.remove("dragging");}
+    // 必须一并清空指针表：否则被中断的那根指针会残留，
+    // 使下一次单指/单键操作被误判为双指捏合而失效
+    resetPtrs();
+    return true;
+  }
+  function resetPtrs(){ptrs.clear();pinch=null;}
+  function startPinch(){
+    drag=null;cv.classList.remove("dragging");
+    const [a,b]=[...ptrs.values()];
+    const [W,H]=canvasSize(),k2=view2d.k>0?view2d.k:1,[mx,my]=toScreen((a.x+b.x)/2,(a.y+b.y)/2);
+    pinch={d:Math.max(Math.hypot(a.x-b.x,a.y-b.y),1),
+      k2,k3:(view3d.k==null?(view3d.fitK||1):view3d.k),
+      mAnchor:[view2d.cx0+(mx-W/2)/k2,view2d.cy0-(my-H/2)/k2],sAnchor:[mx,my]};
+  }
+  function updatePinch(){
+    const [a,b]=[...ptrs.values()];
+    if(!a||!b)return;
+    const f=Math.max(Math.hypot(a.x-b.x,a.y-b.y),1)/pinch.d;
+    if(activeTab==="2d"){
+      const [W,H]=canvasSize();
+      view2d.k=Math.max(1e-6,pinch.k2*f);view2d.auto=false;
+      // 保持捏合中心下的模型点不动
+      view2d.cx0=pinch.mAnchor[0]-(pinch.sAnchor[0]-W/2)/view2d.k;
+      view2d.cy0=pinch.mAnchor[1]+(pinch.sAnchor[1]-H/2)/view2d.k;
+    }else{
+      view3d.k=Math.max(1e-6,pinch.k3*f);
+    }
+    draw();
+  }
+
+  cv.addEventListener("pointerdown",e=>{
+    if(cv.setPointerCapture)try{cv.setPointerCapture(e.pointerId);}catch(_){}
+    ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(ptrs.size===2){startPinch();e.preventDefault();return;}
+    if(ptrs.size>2)return;
+    if(activeTab==="2d"){
+      const [W,H]=canvasSize(),[sx,sy]=toScreen(e.clientX,e.clientY);
+      const pid=hitPart(lastPrims,sx,sy,view2d.k>0?view2d.k:1,W,H,10);
+      const p=pid?state.parts.find(q=>q._id===pid):null;
+      if(p){
+        if(state.explode){state.explode=0;const sl=$("explode");if(sl)sl.value=0;toast("已关闭装配爆炸，便于拖动");}
+        view2d.auto=false;                          // 冻结视图，否则每帧重新适应会「拖不动」
+        const keys=posKeys(p),[mx,my]=toModel(e.clientX,e.clientY);
+        move={pid,keys,orig:[+p[keys[0]]||0,+p[keys[1]]||0],from:[mx,my],moved:false};
+        selectedId=pid;render();cv.classList.add("movable");
+        e.preventDefault();return;
+      }
+    }
+    drag={x:e.clientX,y:e.clientY};cv.classList.add("dragging");e.preventDefault();
+  });
+
+  cv.addEventListener("pointermove",e=>{
+    if(ptrs.has(e.pointerId))ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pinch){updatePinch();return;}
+    if(move){
+      if(!e.buttons){endMove();return;}             // 指针已抬起（capture 丢失）
+      const p=state.parts.find(q=>q._id===move.pid);
+      if(!p){endMove();return;}
+      const [mx,my]=toModel(e.clientX,e.clientY);
+      const step=(snapOn()&&!e.shiftKey)?gridStep(view2d.k>0?view2d.k:1):0;
+      const nx=r4(snapTo(move.orig[0]+(mx-move.from[0]),step));
+      const ny=r4(snapTo(move.orig[1]+(my-move.from[1]),step));
+      if(nx!==p[move.keys[0]]||ny!==p[move.keys[1]])move.moved=true;
+      p[move.keys[0]]=nx;p[move.keys[1]]=ny;
+      syncPosInputs(p);setCoordHint(nx,ny);
+      draw();commitDebounced();
+      return;
+    }
+    if(!drag){hoverAt(e);return;}
+    const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+    drag.x=e.clientX;drag.y=e.clientY;
+    if(activeTab==="2d"){
+      if(!(view2d.k>0))return;
+      view2d.cx0-=dx/view2d.k; view2d.cy0+=dy/view2d.k; view2d.auto=false;
+    }else{
+      view3d.az-=dx*0.008;
+      view3d.el=Math.max(-89*D2R,Math.min(89*D2R,view3d.el+dy*0.008));
+    }
+    draw();
+  });
+
+  const onPtrUp=e=>{
+    ptrs.delete(e.pointerId);
+    if(pinch){
+      pinch=null;
+      if(ptrs.size===1){const [only]=[...ptrs.values()];drag={x:only.x,y:only.y};}
+      return;
+    }
+    if(move){endMove();return;}
+    drag=null;cv.classList.remove("dragging");
+  };
+  cv.addEventListener("pointerup",onPtrUp);
+  cv.addEventListener("pointercancel",onPtrUp);
+  cv.addEventListener("pointerleave",e=>{
+    // 指针已抬起却离开画布（capture 丢失等）：顺手清掉残留记录
+    if(e&&!e.buttons&&ptrs.has(e.pointerId))ptrs.delete(e.pointerId);
+    if(!drag&&!move&&coordHint)coordHint.innerHTML="";
+  });
+  cv.addEventListener("dblclick",resetView);
+  wrap.addEventListener("wheel",e=>{
+    e.preventDefault();
+    const dy=Math.max(-600,Math.min(600,e.deltaY||0));
+    const f=Math.pow(1.0012,-dy);                       // 与滚动量成比例，手感更自然
+    if(activeTab==="2d"){
+      if(!(view2d.k>0))return;
+      const [W,H]=canvasSize(),[mx,my]=toScreen(e.clientX,e.clientY);
+      const mX=view2d.cx0+(mx-W/2)/view2d.k, mY=view2d.cy0-(my-H/2)/view2d.k;
+      view2d.k*=f;
+      view2d.cx0=mX-(mx-W/2)/view2d.k; view2d.cy0=mY+(my-H/2)/view2d.k;
+      view2d.auto=false;
+    }else{
+      view3d.k=(view3d.k==null?(view3d.fitK||1):view3d.k)*f;
+    }
+    draw();
+  },{passive:false});
+
   window.addEventListener("resize",draw);
 
   // ---------- toast ----------
@@ -1540,14 +2319,71 @@ const CadCore = (function(){
   function toast(msg){const t=$("toast");t.textContent=msg;t.classList.add("show");
     clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove("show"),1800);}
 
+  // ---------- 草稿自动保存（localStorage） ----------
+  const DRAFT_KEY="cad-draft-v1";
+  let draftTimer=null;
+  function saveDraft(){
+    clearTimeout(draftTimer);
+    draftTimer=setTimeout(()=>{
+      try{localStorage.setItem(DRAFT_KEY,JSON.stringify({v:1,ts:Date.now(),spec:currentSpec()}));}
+      catch(e){/* 隐私模式 / 配额超限：静默降级，不影响使用 */}
+    },600);
+  }
+  function readDraft(){
+    try{
+      const raw=localStorage.getItem(DRAFT_KEY);if(!raw)return null;
+      const o=JSON.parse(raw);
+      return (o&&o.spec&&Array.isArray(o.spec.parts))?o:null;
+    }catch(e){return null;}
+  }
+
+  // 「新建」：清空为空白图纸（可 Ctrl+Z 撤销）
+  $("newBtn").addEventListener("click",()=>{
+    state=newState();selectedId=state.parts[0]?state.parts[0]._id:null;
+    syncHeader();commit();render();toast("已新建空白图纸（Ctrl+Z 可撤销）");
+  });
+
   // ---------- 启动 ----------
-  (function applyTheme(){
+  (function boot(){
     const t=localStorage.getItem("cad-theme")||"light";
     const dark=t==="dark";
     document.body.classList.toggle("theme-dark",dark);
     const tb=$("themeBtn");if(tb)tb.textContent=dark?"☀️ 浅色":"🌙 暗色";
+    state=newState();
+    const d=readDraft();
+    if(d){
+      try{
+        loadSpec(d.spec);
+        updateUndoUI();
+        toast("已恢复上次编辑的草稿（点「新建」清空）");
+        return;
+      }catch(e){/* 草稿损坏：回落到空白图纸 */}
+    }
+    selectedId=state.parts[0]?state.parts[0]._id:null;
+    syncHeader();commit();render();
   })();
-  state=newState();selectedId=state.parts[0]._id;render();
+
+  // 供自动化回归测试使用的只读/最小副作用钩子
+  window.__cad={
+    hitPart,posKeys,gridStep,snapTo,snapOn,
+    prims:()=>lastPrims,
+    moveState:()=>move,
+    dragState:()=>drag,
+    ptrCount:()=>ptrs.size,
+    undo,redo,
+    histInfo:()=>({len:hist.length,hi}),
+    state:()=>state,
+    setState:s=>{state=s;},
+    view:()=>({view2d,view3d,scale:lastScale,tab:activeTab}),
+    // 3D 可见面集合（已做背面剔除 / 退化面剔除 / 远近排序），供渲染回归测试使用
+    viewFaces:(W,H)=>viewFaces(tris3d().tris,W||1080,H||720,
+      document.body.classList.contains("theme-dark"),tris3d().solidOf),
+    // 模型坐标 → 视口 client 坐标（用于合成指针事件）
+    toClient(mx,my){
+      const r=cv.getBoundingClientRect(),[W,H]=canvasSize(),k=view2d.k>0?view2d.k:1;
+      return {x:r.left+W/2+(mx-view2d.cx0)*k, y:r.top+H/2-(my-view2d.cy0)*k};
+    }
+  };
 })();
 </script>
 </body>
