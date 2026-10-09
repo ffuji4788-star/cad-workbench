@@ -589,6 +589,17 @@ const CadCore = (function(){
   }
 
   // ---------- 2D 几何：spec -> primitives ----------
+  // 阵列类参数的个数上限（第十一轮 D5）。法兰螺栓孔、齿轮轮齿都是「每个实例一份图元」，
+  // 表单里填 1000000 会生成 100 万个圆，直接 Maximum call stack size exceeded
+  // 把整个页面炸掉。国标法兰螺栓孔最多几十个、齿轮齿数上限也就几百，
+  // 1000 已远远够用；超了就截断，而不是让浏览器崩。
+  const MAX_REPEAT = 1000;
+  // 个数钳制：非数 / 负数 / 小数一律取整并夹到 [0, MAX_REPEAT]。
+  const clampRepeat = v => {
+    const n = Math.floor(+v || 0);
+    if (!isFinite(n) || n < 0) return 0;
+    return n > MAX_REPEAT ? MAX_REPEAT : n;
+  };
   function partToPrimitives(part){
     const t = part.type;
     const layer = part.layer || "Part";
@@ -619,14 +630,14 @@ const CadCore = (function(){
       prims.push({kind:"line",p1:[x-6,y+h/2],p2:[x+w+6,y+h/2],layer:"Center"});
       prims.push({kind:"line",p1:[x+w/2,y-6],p2:[x+w/2,y+h+6],layer:"Center"});
     } else if(t==="flange"){
-      const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0),bc=+part.boltCircle,br=+part.boltR,n=+part.nBolts;
+      const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0),bc=+part.boltCircle,br=+part.boltR,n=clampRepeat(part.nBolts);
       prims.push({kind:"circle",center:[cx,cy],radius:od/2,layer});
       if(idd>0) prims.push({kind:"circle",center:[cx,cy],radius:idd/2,layer});
       if(bc>0) prims.push({kind:"circle",center:[cx,cy],radius:bc/2,layer:"Center"});
       for(let i=0;i<n;i++){const a=2*Math.PI*i/n;
         prims.push({kind:"circle",center:[cx+(bc/2)*Math.cos(a),cy+(bc/2)*Math.sin(a)],radius:br,layer:holeLayer});}
     } else if(t==="gear"){
-      const cx=+part.cx,cy=+part.cy,m=+part.module,z=+part.teeth,hr=+(part.holeR||0);
+      const cx=+part.cx,cy=+part.cy,m=+part.module,z=clampRepeat(part.teeth),hr=+(part.holeR||0);
       const pitch=m*z/2,outer=pitch+m,root=pitch-1.25*m;const pts=[];
       for(let i=0;i<z;i++){const a0=2*Math.PI*i/z,step=2*Math.PI/z;
         pts.push([cx+root*Math.cos(a0),cy+root*Math.sin(a0)]);
@@ -669,7 +680,12 @@ const CadCore = (function(){
       const Ro=D/2,Ri=d/2,rball=(Ro-Ri)/4,Rc=(Ro+Ri)/4;
       prims.push({kind:"circle",center:[cx,cy],radius:Ro,layer});
       prims.push({kind:"circle",center:[cx,cy],radius:Ri,layer:holeLayer});
-      const nB=Math.max(6,Math.round(Math.PI*Rc/rball));
+      // 滚珠个数由「滚珠半径」反推，所以 rball ≤ 0 时必须判掉（第十一轮 D6）：
+      // 内径 = 外径时 rball = 0，Math.PI*Rc/rball = Infinity，
+      // Math.max(6, Infinity) = Infinity → for(i<Infinity) 死循环，页面直接卡死。
+      // 此时本来也没有滚珠空间，画 0 个滚珠才是对的。
+      // rball 极小时（内外径只差一点点）滚珠会密到几千个，一并交给 clampRepeat 上限。
+      const nB=(rball>0)?Math.max(6,Math.min(MAX_REPEAT,Math.round(Math.PI*Rc/rball))):0;
       for(let i=0;i<nB;i++){const a=2*Math.PI*i/nB;
         prims.push({kind:"circle",center:[cx+Rc*Math.cos(a),cy+Rc*Math.sin(a)],radius:rball,layer:holeLayer});}
       prims.push({kind:"line",p1:[cx-Ro-6,cy],p2:[cx+Ro+6,cy],layer:"Center"});
@@ -725,6 +741,16 @@ const CadCore = (function(){
         prims.push(q);
       });
     }
+    // 退化图元过滤（第十一轮 D3 / D4）：半径 ≤ 0 的圆 / 弧没有几何意义。
+    // 表单里手滑输入负尺寸就会命中（法兰 OD = -120 → 半径 -60；轴承 D = 0 → 滚珠半径算成负）。
+    // 放在几何层而不是只在画布兜底，是因为这一处过滤能同时让六路输出干净：
+    // 画布 / SVG / DXF / 3D 网格 / G-code 刀路 / 剖面线闭环。
+    // 位置必须在剖面线取闭环**之前** —— 否则退化圆会被串链器当成一个环，
+    // 既让 hatchLoopsOf 拿到空环，也会让包围盒被撑坏。
+    for(let i=prims.length-1;i>=0;i--){
+      const q=prims[i];
+      if((q.kind==="circle"||q.kind==="arc")&&!(q.radius>0))prims.splice(i,1);
+    }
     // 剖面线（G7）：轮廓全部生成完之后再算。
     // 顺序很关键 —— 必须在 prims 里已经有完整轮廓时才取闭环，
     // 而且要在把 hatch 图元自己推进 prims **之前** 取，否则会把自己也算成一个环。
@@ -767,7 +793,7 @@ const CadCore = (function(){
     // 多个孔的 Ø 引出线按 45°/135°/225°/315° 轮换，避免同一区域引线叠在一起
     const holeDims=hs=>(hs||[]).forEach((o,i)=>addD([+o.cx,+o.cy],+o.r,45+90*(i%4),`%%C${r4((+o.r)*2)}`));
     if(t==="flange"){
-      const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0),bc=+part.boltCircle,br=+part.boltR,n=+part.nBolts;
+      const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0),bc=+part.boltCircle,br=+part.boltR,n=clampRepeat(part.nBolts);
       addD([cx,cy],od/2,30,`%%C${od}`);
       if(idd>0) addD([cx,cy],idd/2,210,`%%C${idd}`);
       if(bc>0) addD([cx,cy],bc/2,150,`%%C${bc}`);
@@ -777,7 +803,7 @@ const CadCore = (function(){
         if(n>1) addA([cx,cy],0,360/n,(bc/2)*0.55,`${r4(360/n)}%%D`);
       }
     } else if(t==="gear"){
-      const cx=+part.cx,cy=+part.cy,m=+part.module,z=+part.teeth,hr=+(part.holeR||0);
+      const cx=+part.cx,cy=+part.cy,m=+part.module,z=clampRepeat(part.teeth),hr=+(part.holeR||0);
       const pitch=m*z/2,outer=pitch+m;
       addD([cx,cy],outer,60,`%%C${Math.round(2*outer)}`);      // 齿顶圆
       addD([cx,cy],pitch,240,`%%C${Math.round(2*pitch)}`);     // 分度圆
@@ -1011,7 +1037,7 @@ const CadCore = (function(){
     return pts;
   }
   function hexPoly(cx,cy,R,off){off=off||0;const p=[];for(let i=0;i<6;i++){const a=off+i*Math.PI/3;p.push([cx+R*Math.cos(a),cy+R*Math.sin(a)]);}return p;}
-  function gearPts(cx,cy,m,z){const pitch=m*z/2,outer=pitch+m,root=pitch-1.25*m;const pts=[];
+  function gearPts(cx,cy,m,z){z=clampRepeat(z);const pitch=m*z/2,outer=pitch+m,root=pitch-1.25*m;const pts=[];
     for(let i=0;i<z;i++){const a0=2*Math.PI*i/z,step=2*Math.PI/z;
       pts.push([cx+root*Math.cos(a0),cy+root*Math.sin(a0)]);
       pts.push([cx+outer*Math.cos(a0+step*0.25),cy+outer*Math.sin(a0+step*0.25)]);
@@ -1027,13 +1053,13 @@ const CadCore = (function(){
       const th=+(p.thick||12);
       const t=p.type;
       if(t==="flange"){
-        const cx=+p.cx,cy=+p.cy,od=+p.od,idd=+(p.id||0),bc=+p.boltCircle,br=+p.boltR,n=+p.nBolts;
+        const cx=+p.cx,cy=+p.cy,od=+p.od,idd=+(p.id||0),bc=+p.boltCircle,br=+p.boltR,n=clampRepeat(p.nBolts);
         const outer=circle(cx,cy,od/2);
         const holes=[]; if(idd>0)holes.push(circle(cx,cy,idd/2,HOLE_SEG));
         for(let i=0;i<n;i++){const a=2*Math.PI*i/n;holes.push(circle(cx+(bc/2)*Math.cos(a),cy+(bc/2)*Math.sin(a),br,HOLE_SEG));}
         push({outer,holes,thick:th});
       } else if(t==="gear"){
-        const cx=+p.cx,cy=+p.cy,m=+p.module,z=+p.teeth,hr=+(p.holeR||0);
+        const cx=+p.cx,cy=+p.cy,m=+p.module,z=clampRepeat(p.teeth),hr=+(p.holeR||0);
         const outer=gearPts(cx,cy,m,z);const holes=[];if(hr>0)holes.push(circle(cx,cy,hr,HOLE_SEG));
         push({outer,holes,thick:th});
       } else if(t==="plate"){
@@ -3026,7 +3052,9 @@ ${body}
     parseDXF,dxfToGeomParts,dxfPairs,mapDXFLayer,scalePrim,movePrim,geomBBoxLocal,compactGeom,
     PAPER,printSheets,printHTML,sheetSVG,MEAS_MODES,measureGeom,pickCircle,pickLoop,loopProps,
     // 第十轮（G7 剖面线 / G8 角度吸附）
-    HATCH_DEF,HATCH_TYPES,hatchLines,hatchLoopsOf,HATCH_LAYERS,snapAngle};
+    HATCH_DEF,HATCH_TYPES,hatchLines,hatchLoopsOf,HATCH_LAYERS,snapAngle,
+    // 阵列数上限（第十一轮 D5 / D6 / D7）：UI 侧的阵列孔生成也要用同一套钳制
+    MAX_REPEAT,clampRepeat};
 })();
 
 /* =========================================================================
@@ -3409,13 +3437,17 @@ ${body}
         p.holes=p.holes||[];
         const r=Math.max(av("r")||5,0.1);
         if(arrMode.value==="rect"){
-          const rows=Math.max(1,Math.round(av("rows"))), cols=Math.max(1,Math.round(av("cols")));
+          // 阵列孔是往 p.holes 上**累加**的，生成数量必须封顶（第十一轮 D7）：
+          // 矩形阵列的总数是 rows×cols，所以先钳 rows，再按剩余额度钳 cols，
+          // 保证 rows×cols 不超过 MAX_REPEAT，而不是各钳各的导致乘积仍能到 1e6。
+          const rows=Math.max(1,CadCore.clampRepeat(av("rows")));
+          const cols=Math.max(1,Math.min(CadCore.clampRepeat(av("cols")),Math.floor(CadCore.MAX_REPEAT/rows)));
           const dx=av("dx"), dy=av("dy");
           const ccx=(+p.x||0)+(+p.w||0)/2, ccy=(+p.y||0)+(+p.h||0)/2;
           for(let ri=0;ri<rows;ri++)for(let ci=0;ci<cols;ci++)
             p.holes.push({cx:r4(ccx+(ci-(cols-1)/2)*dx),cy:r4(ccy+(ri-(rows-1)/2)*dy),r:r4(r)});
         }else{
-          const n=Math.max(1,Math.round(av("n"))), R=av("R"), acx=av("cx"), acy=av("cy");
+          const n=Math.max(1,CadCore.clampRepeat(av("n"))), R=av("R"), acx=av("cx"), acy=av("cy");
           for(let i=0;i<n;i++){const a=2*Math.PI*i/n;
             p.holes.push({cx:r4(acx+R*Math.cos(a)),cy:r4(acy+R*Math.sin(a)),r:r4(r)});}
         }
@@ -3713,6 +3745,11 @@ ${body}
     // 否则两种颜色各写一份 switch，迟早会出现「高亮时圆弧画错 / 标注不跟随」这类偏差。
     // sel=true 时用强调色且强制实线（高亮必须比原线型更醒目）。
     const drawPrim=(p,sel)=>{
+      // 退化图元兜底（第十一轮 D3）：半径 ≤ 0 的圆 / 弧画不出来，且 canvas 的 arc()
+      // 在半径为负时会抛 IndexSizeError —— 一抛就把整个 drawPrim 循环打断，
+      // 画布从此不再重绘。几何层已经过滤过一轮，这里是最后一道防线，
+      // 保证任何来源的图元（含 DXF 导入、手改 state）都崩不掉画面。
+      if((p.kind==="circle"||p.kind==="arc")&&!(p.radius>0))return;
       const c=sel?SEL_COL:colOf(p.layer);
       ctx.strokeStyle=c;ctx.fillStyle=c;
       ctx.setLineDash(sel?[]:dashFor(p.layer));
