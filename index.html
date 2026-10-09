@@ -163,6 +163,7 @@ section.preview{flex:1;display:flex;flex-direction:column;min-width:0}
 canvas{cursor:grab;touch-action:none}
 canvas.dragging{cursor:grabbing}
 canvas.movable{cursor:move}
+canvas.measuring{cursor:crosshair}
 
 /* ===================== Canvas ===================== */
 .canvas-wrap{flex:1;position:relative;background:
@@ -244,11 +245,49 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 .array-foot input{padding:5px 6px;font-size:12px;width:100%;border:1px solid var(--line);
   border-radius:var(--r-sm);background:var(--panel);color:var(--ink)}
 
+/* ===================== 测量面板 / 打印 / DXF 导入报告 ===================== */
+/* 只读数值行（表单里展示图元构成等不可编辑信息） */
+.form .ro-val{font:11.5px/1.5 var(--mono);color:var(--ink-2);word-break:break-all}
+/* 测量读数浮层：贴在画布左上，避开右下角的图例与坐标读数。
+   pointer-events 只给按钮 —— 面板是一块「读数」不是「控件」，整块吃掉鼠标会让
+   画布左上角一片区域点不到（拾取点 / 拖零件都会莫名其妙失效）。 */
+.measure-panel{position:absolute;left:14px;top:14px;min-width:230px;max-width:min(420px,60%);
+  background:rgba(255,255,255,.95);border:1px solid var(--line);border-radius:var(--radius);
+  box-shadow:var(--shadow);backdrop-filter:blur(6px);display:none;z-index:3;pointer-events:none}
+.measure-panel.show{display:block}
+.theme-dark .measure-panel{background:rgba(28,32,38,.95)}
+.mp-head{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line-2);
+  font-size:12px;font-weight:600;color:var(--ink)}
+.mp-head>span{flex:1;white-space:nowrap}
+.mp-head .btn{pointer-events:auto}
+.mp-body{padding:9px 11px;font:11.5px/1.6 var(--mono);color:var(--ink-2);
+  font-variant-numeric:tabular-nums;word-break:break-word}
+.mp-body b{color:var(--accent-ink);font-weight:600}
+.mp-body .mp-hint{color:var(--muted);font-family:var(--font)}
+/* 打印信息块：分幅 / 比例 / 图幅摘要 */
+.print-info{margin:0 16px 4px;padding:10px 12px;background:var(--panel-2);border:1px solid var(--line-2);
+  border-radius:var(--radius);font-size:12px;color:var(--ink-2);line-height:1.7}
+.print-info b{color:var(--ink)}
+.print-info .warn{color:var(--danger)}
+/* DXF 导入报告 */
+.dxf-report{padding:12px 16px 16px;overflow:auto;max-height:60vh;font-size:12.5px;color:var(--ink-2);line-height:1.7}
+.dxf-report h4{margin:12px 0 6px;font-size:12px;color:var(--ink);font-weight:700}
+.dxf-report h4:first-child{margin-top:0}
+.dxf-report table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:4px}
+.dxf-report th,.dxf-report td{padding:5px 8px;text-align:left;border-bottom:1px solid var(--line-2)}
+.dxf-report th{color:var(--muted);font-weight:600;font-size:11px}
+.dxf-report td.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.dxf-report .warn{color:var(--danger)}
+.dxf-report .ok{color:var(--ok)}
+
 /* ===================== Toast ===================== */
 .toast{position:fixed;left:50%;top:18px;transform:translateX(-50%) translateY(-8px);background:var(--ink);color:var(--panel);
   padding:9px 18px;border-radius:10px;font-size:13px;opacity:0;transition:.25s;z-index:30;pointer-events:none;box-shadow:var(--shadow)}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .file-input{display:none}
+/* 打印通道的隐藏 iframe：不能 display:none —— 不参与布局的 iframe 无法触发打印。
+   挪到视口外，视觉上不可见但仍然是「可打印的文档」。 */
+.print-frame{position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0;visibility:hidden}
 </style>
 
 </head>
@@ -314,6 +353,13 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <label class="switch" title="拖动零件时吸附到栅格（按住 Shift 临时关闭全部吸附）"><input type="checkbox" id="snapChk" checked><span>栅格</span></label>
       <label class="switch" title="对象捕捉：吸附到其他零件的端点 / 中点 / 圆心 / 象限点，优先于栅格"><input type="checkbox" id="osnapChk" checked><span>捕捉</span></label>
       <label class="switch" title="框选：拖空白处拉橡皮筋。从左往右 = 窗选（完全框住才选中）；从右往左 = 交叉选（碰到就选中）。打开后按住 Shift 拖空白仍可平移视图。多选也可用 Ctrl/⌘ + 点击零件逐个增删"><input type="checkbox" id="boxChk"><span>框选</span></label>
+      <label class="switch" title="测量：在图上依次点击拾取点，实时显示距离 / 角度 / 半径直径 / 面积周长。开启时对象捕捉依然生效；Shift+拖动可平移视图，Esc 清除本次测量"><input type="checkbox" id="measChk"><span>测量</span></label>
+      <select id="measMode" title="测量模式" style="padding:3px 6px;font-size:12px;border-radius:6px;border:1px solid var(--bd,#d0d5dd);background:var(--bg2,#fff)">
+        <option value="dist">距离</option>
+        <option value="angle">角度</option>
+        <option value="radius">半径 / 直径</option>
+        <option value="area">面积 / 周长</option>
+      </select>
       <select id="viewSel" title="自动投影视图：由 3D 模型生成主/俯/左视图与等轴测，含消隐轮廓"
         style="padding:3px 6px;font-size:12px;border-radius:6px;border:1px solid var(--bd,#d0d5dd);background:var(--bg2,#fff)">
         <option value="none">无投影</option>
@@ -331,6 +377,15 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
     <div class="canvas-wrap" id="canvasWrap">
       <canvas id="cv"></canvas>
       <div class="legend" id="legend"></div>
+      <div class="measure-panel" id="measurePanel">
+        <div class="mp-head">
+          <span id="mpTitle">测量 · 距离</span>
+          <button class="btn sm" id="mpRecord" title="把这次测量落成图纸上的标注">记录</button>
+          <button class="btn sm ghost" id="mpClear" title="清除本次测量 (Esc)">清除</button>
+          <button class="btn sm ghost" id="mpOff">关闭</button>
+        </div>
+        <div class="mp-body" id="mpBody"></div>
+      </div>
       <div class="coord" id="coordHint"></div>
     </div>
     <div class="export-bar">
@@ -343,15 +398,18 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
         <option value="advanced">曲面 BREP</option>
       </select>
       <button class="btn" id="svgBtn">⬇ SVG</button>
+      <button class="btn" id="printBtn" title="按图幅 / 比例出图，可直接另存为矢量 PDF">🖨 打印 / PDF</button>
       <button class="btn" id="gcodeBtn">⚙ G-code</button>
       <button class="btn" id="jsonBtn">⬇ JSON</button>
       <button class="btn" id="bomBtn">📋 BOM</button>
       <button class="btn" id="copyBtn">复制 JSON</button>
       <span class="spacer"></span>
+      <button class="btn" id="dxfImportBtn" title="导入 DXF（LINE/CIRCLE/ARC/POLYLINE/TEXT/ELLIPSE/INSERT）">导入 DXF</button>
       <button class="btn" id="importBtn">导入 JSON</button>
       <button class="btn ghost" id="demoBtn">载入示例</button>
       <button class="btn ghost" id="newBtn" title="清空为空白图纸（可用 Ctrl+Z 撤销）">新建</button>
       <input type="file" id="fileInput" class="file-input" accept=".json,application/json">
+      <input type="file" id="dxfInput" class="file-input" accept=".dxf,.DXF,text/plain">
     </div>
   </section>
 </main>
@@ -414,6 +472,31 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
   </div>
 </div>
 
+<!-- 打印 / PDF 出图 -->
+<div class="modal-mask" id="printMask">
+  <div class="modal">
+    <header><h1>打印 / 导出 PDF · 图幅与比例</h1><div class="spacer" style="flex:1"></div>
+      <button class="btn sm" id="printClose">关闭</button></header>
+    <div class="form tight" id="printForm"></div>
+    <div class="print-info" id="printInfo"></div>
+    <div class="foot">
+      <span id="printStat" style="margin-right:auto;color:var(--ink-2);font-size:12px"></span>
+      <button class="btn" id="printPreview">在新窗口预览</button>
+      <button class="btn primary" id="printGo">打印 / 另存为 PDF</button>
+    </div>
+  </div>
+</div>
+
+<!-- DXF 导入结果 -->
+<div class="modal-mask" id="dxfMask">
+  <div class="modal">
+    <header><h1>DXF 导入结果</h1><div class="spacer" style="flex:1"></div>
+      <button class="btn sm" id="dxfClose">关闭</button></header>
+    <div class="dxf-report" id="dxfBody"></div>
+    <div class="foot"><button class="btn primary" id="dxfOk">知道了</button></div>
+  </div>
+</div>
+
 <div class="modal-mask" id="modalMask">
   <div class="modal">
     <header><h1>编辑 / 导入 spec JSON</h1><div class="spacer" style="flex:1"></div>
@@ -443,6 +526,9 @@ const CadCore = (function(){
   const D2R = Math.PI/180;
   const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Dim:4,View:5,Text:6,Frame:7};
   const UNITS_MAP = {mm:4,cm:5,m:6,inch:1,in:1};
+  // 以 mm 为基准的单位系数。CadCore 是独立 IIFE，拿不到 UI 层的同名表，
+  // 而 DXF 导入的单位换算与打印比例都必须用它，所以在这里再声明一份。
+  const UNIT_MM = {mm:1,cm:10,m:1000,inch:25.4,in:25.4};
 
   // ---------- 线型体系（GB/T 4457.4 / ISO 128-2） ----------
   // pattern 是「模型单位」下的划长序列：正数 = 划，负数 = 空，空数组 = 实线。
@@ -600,8 +686,44 @@ const CadCore = (function(){
         prims.push({kind:"dim",style:"linear",p1,p2,angle:+part.ang||0,
           meas:[cx+perp[0]*off,cy+perp[1]*off],text:txt,layer:"Dim"});
       }
+    } else if(t==="geom"){
+      // 「自由几何」零件：DXF 导入的图元就挂在这里。
+      // 沿用 dim 的思路 —— 以「零件」身份存在，于是白拿选择 / 多选 / 拖动 / 旋转 /
+      // 镜像 / 方向键微调 / 撤销重做 / DXF / SVG / 图层开关 / 单位换算。
+      // 关键约定：geom 里的坐标一律是**相对 (cx,cy) 的局部坐标**，
+      // 输出时才加上 (cx,cy)。这样拖动只要改 cx,cy 就够了，不必逐条改几何；
+      // 旋转也天然绕 (cx,cy)（xform 的旋转中心正是 partCenter）。
+      // 若存绝对坐标，拖动就只会改 cx,cy 而图元纹丝不动 —— 和板件孔位那个坑同类。
+      const gx=+part.cx||0, gy=+part.cy||0;
+      const S=p=>[r4((+p[0]||0)+gx),r4((+p[1]||0)+gy)];
+      (part.geom||[]).forEach(g=>{
+        if(!g||!g.kind)return;
+        const q=Object.assign({},g);
+        q.layer=g.layer||part.layer||"Part";
+        if(q.kind==="line"){q.p1=S(q.p1);q.p2=S(q.p2);}
+        else if(q.kind==="circle"||q.kind==="arc"){q.center=S(q.center);}
+        else if(q.kind==="polyline"){q.points=(q.points||[]).map(S);}
+        else if(q.kind==="point"){q.p=S(q.p);}
+        else if(q.kind==="text"){q.p=S(q.p);}
+        else return;
+        prims.push(q);
+      });
     }
     return prims;
+  }
+  // geom 零件的局部包围盒（局部坐标），导入时用它算 cx,cy
+  function geomBBoxLocal(geom){
+    let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
+    const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
+    (geom||[]).forEach(g=>{
+      if(!g)return;
+      if(g.kind==="line"){acc(...g.p1);acc(...g.p2);}
+      else if(g.kind==="circle"){acc(g.center[0]-g.radius,g.center[1]-g.radius);acc(g.center[0]+g.radius,g.center[1]+g.radius);}
+      else if(g.kind==="arc"){for(let a=g.a1;a<=g.a2;a+=5*D2R){acc(g.center[0]+g.radius*Math.cos(a*D2R),g.center[1]+g.radius*Math.sin(a*D2R));}}
+      else if(g.kind==="polyline"){(g.points||[]).forEach(pt=>acc(...pt));}
+      else if(g.kind==="point"||g.kind==="text"){acc(...g.p);}
+    });
+    return minX>maxX?null:{minX,minY,maxX,maxY};
   }
 
   function autoDims(part){
@@ -686,6 +808,10 @@ const CadCore = (function(){
       if(pr.kind==="line")return {...pr,p1:R(pr.p1),p2:R(pr.p2)};
       if(pr.kind==="point")return {...pr,p:R(pr.p)};
       if(pr.kind==="text")return {...pr,p:R(pr.p)};
+      // 圆弧：圆心跟着转，起止角整体加上旋转角（弧按 a1→a2 逆时针扫，同向旋转不改变扫向）。
+      // 之前漏了这一支 —— 圆角板的 4 段圆角弧在有旋转或装配爆炸时会留在原地不动，
+      // 与已旋转的直边错开（2D 图上看到「直角 + 飘走的圆角」）。
+      if(pr.kind==="arc")return {...pr,center:R(pr.center),a1:r4((+pr.a1||0)+rot),a2:r4((+pr.a2||0)+rot)};
       if(pr.kind==="dim"){
         if(pr.style==="radius"||pr.style==="diameter")return {...pr,c:R(pr.c),a:(+pr.a||0)+rot};
         if(pr.style==="angle")return {...pr,v:R(pr.v),a1:(+pr.a1||0)+rot,a2:(+pr.a2||0)+rot};
@@ -1505,6 +1631,605 @@ const CadCore = (function(){
     return s;
   }
 
+  /* ---------- DXF 导入（G4） ----------
+   * 只做「读」：把 DXF 的 ENTITIES 解析成自由几何图元（geom 零件），
+   * 不试图还原成参数化零件 —— 从线条反推「这是个法兰」在数学上不成立，
+   * 硬猜只会给出错的参数让用户更困惑。导入后是「真实的图」，可继续出图 / 加工。
+   *
+   * 支持：LINE / CIRCLE / ARC / LWPOLYLINE / POLYLINE+VERTEX / POINT / TEXT / MTEXT /
+   *       ELLIPSE（离散成折线）/ INSERT（块引用，含缩放·旋转·基点，递归深度上限 4）。
+   * 不支持的实体类型会被计数并如实报给用户，绝不静默丢弃。
+   */
+  // DXF $INSUNITS → mm 系数（1=inch, 4=mm, 5=cm, 6=m）；0/未知按 mm 处理
+  const INSUNITS_MM={1:25.4,2:304.8,4:1,5:10,6:1000,0:1};
+  // 图层名 / 线型 → 本工具的 8 个标准图层。DXF 图层名千奇百怪，
+  // 先按名字精确匹配（含中文习惯叫法），再按线型推断（DASHED 必是隐藏线）。
+  const LAYER_ALIAS={PART:"Part",HOLES:"Holes",CENTER:"Center",HIDDEN:"Hidden",
+                     DIM:"Dim",VIEW:"View",TEXT:"Text",FRAME:"Frame"};
+  function mapDXFLayer(name,dxfLayers){
+    const n=String(name==null?"":name).trim();
+    if(!n)return "Part";
+    const up=n.toUpperCase();
+    if(LAYER_ALIAS[up])return LAYER_ALIAS[up];
+    const info=dxfLayers[up]||dxfLayers[n]||null;
+    const lt=info?String(info.ltype||"").toUpperCase():"";
+    if(/DASH|HIDDEN/.test(lt))return "Hidden";
+    if(/CENTER|AXIS/.test(lt))return "Center";
+    if(/PHANTOM/.test(lt))return "Hidden";
+    if(/DASH|HIDDEN|虚线|不可见/.test(n))return "Hidden";
+    if(/CENTER|AXIS|中心|轴线/.test(n))return "Center";
+    if(/DIM|标注|尺寸/.test(n))return "Dim";
+    if(/TEXT|文字|字/.test(n))return "Text";
+    if(/VIEW|视图|投影/.test(n))return "View";
+    if(/FRAME|BORDER|图框|边框/.test(n))return "Frame";
+    if(/HOLE|孔/.test(n))return "Holes";
+    return "Part";
+  }
+  // DXF 是「两行一组码」的文本格式：奇数行是组码，偶数行是值。
+  // 容错：跳过 BOM、空行、非数字组码行（某些导出器会带注释）。
+  function dxfPairs(text){
+    const raw=String(text==null?"":text).replace(/^\uFEFF/,"").split(/\r\n|\r|\n/);
+    const out=[];
+    for(let i=0;i<raw.length;){
+      const cs=raw[i].trim();
+      if(cs===""||!/^[+-]?\d+$/.test(cs)){i++;continue;}
+      out.push([parseInt(cs,10), i+1<raw.length?raw[i+1]:""]);
+      i+=2;
+    }
+    return out;
+  }
+  // 按 0 组码切记录。注意必须保留「第一个 0 之前」的序言记录 ——
+  // HEADER 段里没有任何 0 组码，全靠这条序言记录承载 $INSUNITS 之类的变量。
+  function dxfRecords(pairs){
+    const recs=[{t:"",v:[]}];
+    for(const [c,v] of pairs){
+      if(c===0)recs.push({t:String(v).trim().toUpperCase(),v:[]});
+      else recs[recs.length-1].v.push([c,v]);
+    }
+    return recs;
+  }
+  const recVal=(r,code,def)=>{for(const [c,v] of r.v)if(c===code)return v;return def;};
+  const recNum=(r,code,def)=>{const x=parseFloat(recVal(r,code,""));return isFinite(x)?x:def;};
+  // LWPOLYLINE 的顶点是 10/20 重复出现的，必须**按出现顺序**配对，
+  // 用「取所有 10 再取所有 20」的写法会把顶点顺序打乱。
+  function recPts(r){
+    const pts=[];let x=null,y=0;
+    for(const [c,v] of r.v){
+      if(c===10){if(x!=null)pts.push([x,y]);x=parseFloat(v);y=0;}
+      else if(c===20&&x!=null){const t=parseFloat(v);if(isFinite(t))y=t;}
+    }
+    if(x!=null)pts.push([x,y]);
+    return pts.map(p=>[isFinite(p[0])?p[0]:0,isFinite(p[1])?p[1]:0]);
+  }
+  function parseDXF(text){
+    const pairs=dxfPairs(text);
+    // 先按 SECTION / ENDSEC 切段
+    const secs=[];let sec=null;
+    for(const [c,v] of pairs){
+      if(c===0){
+        const t=String(v).trim().toUpperCase();
+        if(t==="SECTION"){sec={name:"",v:[]};secs.push(sec);}
+        else if(t==="ENDSEC"||t==="EOF"){sec=null;}
+        else if(sec)sec.v.push([c,v]);
+      } else if(sec){
+        if(sec.name===""&&c===2)sec.name=String(v).trim().toUpperCase();
+        else sec.v.push([c,v]);
+      }
+    }
+    const doc={insunits:null,layers:{},ltypes:{},blocks:{},entities:[]};
+    for(const s of secs){
+      const recs=dxfRecords(s.v);
+      if(s.name==="HEADER"){
+        // HEADER 里全是「9 变量名 + 值码」，一个 0 组码都没有 → 全在序言记录里
+        for(const r of recs){
+          let cur=null;
+          for(const [c,v] of r.v){
+            if(c===9)cur=String(v).trim().toUpperCase();
+            else if(cur==="$INSUNITS"&&c===70)doc.insunits=parseInt(v,10);
+          }
+        }
+      } else if(s.name==="TABLES"){
+        let tbl="";
+        for(const r of recs){
+          if(r.t==="TABLE")tbl=String(recVal(r,2,"")).trim().toUpperCase();
+          else if(r.t==="ENDTAB")tbl="";
+          else if(r.t==="LAYER"&&(tbl==="LAYER"||tbl==="")){
+            const n=String(recVal(r,2,"")).trim();if(!n)continue;
+            doc.layers[n.toUpperCase()]={name:n,color:recNum(r,62,7),ltype:String(recVal(r,6,"")).trim(),flags:recNum(r,70,0)};
+          } else if(r.t==="LTYPE"&&(tbl==="LTYPE"||tbl==="")){
+            const n=String(recVal(r,2,"")).trim();if(!n)continue;
+            const pat=[];for(const [c,v] of r.v)if(c===49){const x=parseFloat(v);if(isFinite(x))pat.push(x);}
+            doc.ltypes[n.toUpperCase()]={name:n,desc:String(recVal(r,3,"")),pattern:pat};
+          }
+        }
+      } else if(s.name==="BLOCKS"){
+        let i=0;
+        while(i<recs.length){
+          const r=recs[i];
+          if(r.t==="BLOCK"){
+            const name=String(recVal(r,2,"")).trim();
+            const base=[recNum(r,10,0),recNum(r,20,0)];
+            const body=[];let j=i+1;
+            while(j<recs.length&&recs[j].t!=="ENDBLK"){body.push(recs[j]);j++;}
+            doc.blocks[name]=Object.assign(dxfBlockEnts(body),{base});
+            i=j+1;
+          } else i++;
+        }
+      } else if(s.name==="ENTITIES"){
+        doc.entities=dxfBlockEnts(recs);
+      }
+    }
+    return doc;
+  }
+  // 把记录列表转成实体列表，顺便把 POLYLINE→VERTEX…→SEQEND 合并成一条。
+  // 不合并的话 VERTEX 会被当成独立实体，折线直接丢失。
+  function dxfBlockEnts(recs){
+    const ents=[];
+    for(let i=0;i<recs.length;i++){
+      const r=recs[i];
+      if(!r.t)continue;
+      if(r.t==="POLYLINE"){
+        const verts=[];let j=i+1;
+        while(j<recs.length&&recs[j].t==="VERTEX"){verts.push(recs[j]);j++;}
+        if(j<recs.length&&recs[j].t==="SEQEND")j++;
+        ents.push({t:"POLYLINE",r,verts});
+        i=j-1;
+      } else ents.push({t:r.t,r});
+    }
+    return ents;
+  }
+  // 单条实体 → 图元（不含 INSERT，INSERT 需要块表，单独处理）
+  function dxfEntPrims(ent,lay){
+    const r=ent.r,out=[];
+    const L=lay;
+    if(ent.t==="LINE"){
+      out.push({kind:"line",p1:[recNum(r,10,0),recNum(r,20,0)],p2:[recNum(r,11,0),recNum(r,21,0)],layer:L});
+    } else if(ent.t==="CIRCLE"){
+      const rad=recNum(r,40,0);
+      if(rad>1e-9)out.push({kind:"circle",center:[recNum(r,10,0),recNum(r,20,0)],radius:rad,layer:L});
+    } else if(ent.t==="ARC"){
+      const rad=recNum(r,40,0);
+      if(rad>1e-9)out.push({kind:"arc",center:[recNum(r,10,0),recNum(r,20,0)],radius:rad,
+        a1:recNum(r,50,0),a2:recNum(r,51,360),layer:L});
+    } else if(ent.t==="LWPOLYLINE"){
+      const pts=recPts(r),closed=(recNum(r,70,0)&1)===1;
+      if(pts.length>=2)out.push({kind:"polyline",points:pts,closed,layer:L});
+    } else if(ent.t==="POLYLINE"){
+      const pts=ent.verts.map(vr=>[recNum(vr,10,0),recNum(vr,20,0)]);
+      const closed=(recNum(r,70,0)&1)===1;
+      if(pts.length>=2)out.push({kind:"polyline",points:pts,closed,layer:L});
+    } else if(ent.t==="POINT"){
+      out.push({kind:"point",p:[recNum(r,10,0),recNum(r,20,0)],layer:L});
+    } else if(ent.t==="TEXT"){
+      const v=String(recVal(r,1,""));
+      if(v!==""){
+        const al=recNum(r,72,0);
+        out.push({kind:"text",p:[recNum(r,10,0),recNum(r,20,0)],value:v,
+          height:Math.abs(recNum(r,40,3))||3,layer:L,
+          align:al===1?"center":al===2?"end":undefined});
+      }
+    } else if(ent.t==="MTEXT"){
+      // MTEXT 长文本会被拆到 3 组码的续行里，1 是首段，3 是后续段（按出现顺序拼接）
+      let v="";
+      for(const [c,x] of r.v){if(c===1)v=x;else if(c===3)v+=x;}
+      // 去掉 MTEXT 的简单格式码（\P 换行、\f...; 字体、{...} 分组）
+      v=String(v).replace(/\\P/gi," ").replace(/\\[A-Za-z][^;\\]*;/g,"").replace(/[{}]/g,"").trim();
+      if(v!=="")out.push({kind:"text",p:[recNum(r,10,0),recNum(r,20,0)],value:v,
+        height:Math.abs(recNum(r,40,3))||3,layer:L});
+    } else if(ent.t==="ELLIPSE"){
+      // 椭圆离散成折线：中心 10/20，长轴端点向量 11/21，短长轴比 40，起止参角 41/42
+      const c=[recNum(r,10,0),recNum(r,20,0)];
+      const M=[recNum(r,11,0),recNum(r,21,0)];
+      const ratio=Math.abs(recNum(r,40,1))||1;
+      const t1=recNum(r,41,0),t2=recNum(r,42,2*Math.PI);
+      const n=48,pts=[];
+      let span=t2-t1; if(span<=0)span+=2*Math.PI;
+      for(let i=0;i<=n;i++){
+        const t=t1+span*i/n;
+        const x=M[0]*Math.cos(t), y=M[1]*Math.cos(t);
+        const ux=-M[1]*ratio, uy=M[0]*ratio;
+        pts.push([c[0]+x+ux*Math.sin(t),c[1]+y+uy*Math.sin(t)]);
+      }
+      if(pts.length>=2)out.push({kind:"polyline",points:pts,closed:Math.abs(span-2*Math.PI)<1e-6,layer:L});
+    }
+    return out;
+  }
+  // INSERT（块引用）：按基点→缩放→旋转→插入点 的顺序变换块内实体。
+  // 缩放各向异性时圆会变成椭圆，此时退化成折线（而不是画成错误的圆）。
+  function dxfInsertPrims(ent,doc,depth){
+    const r=ent.r;
+    const name=String(recVal(r,2,"")).trim();
+    const b=doc.blocks[name];
+    if(!b||depth>4)return null;              // 块缺失 / 递归过深：如实返回 null
+    const ip=[recNum(r,10,0),recNum(r,20,0)];
+    const sx=recNum(r,41,1),sy=recNum(r,42,1),rot=recNum(r,50,0);
+    const a=rot*D2R,ca=Math.cos(a),sa=Math.sin(a);
+    const F=p=>{
+      const x=(p[0]-b.base[0])*sx, y=(p[1]-b.base[1])*sy;
+      return [ip[0]+x*ca-y*sa, ip[1]+x*sa+y*ca];
+    };
+    const mirror=sx*sy<0;
+    const out=[];
+    for(const e of b){
+      for(const q of dxfEntPrims(e,"Part")){
+        const n=Object.assign({},q);
+        if(n.kind==="line"){n.p1=F(n.p1);n.p2=F(n.p2);}
+        else if(n.kind==="polyline"){n.points=n.points.map(F);}
+        else if(n.kind==="point"||n.kind==="text"){n.p=F(n.p);}
+        else if(n.kind==="circle"){
+          if(Math.abs(Math.abs(sx)-Math.abs(sy))<1e-9){n.center=F(n.center);n.radius=n.radius*Math.abs(sx);}
+          else{const c=F(n.center),u=Math.abs(sx)*n.radius,v=Math.abs(sy)*n.radius,pts=[];
+            for(let i=0;i<48;i++){const t=2*Math.PI*i/48;
+              pts.push([c[0]+u*Math.cos(t)*ca-v*Math.sin(t)*sa, c[1]+u*Math.cos(t)*sa+v*Math.sin(t)*ca]);}
+            out.push({kind:"polyline",points:pts,closed:true,layer:n.layer});continue;}
+        }
+        else if(n.kind==="arc"){
+          if(Math.abs(Math.abs(sx)-Math.abs(sy))<1e-9){
+            n.center=F(n.center);n.radius=n.radius*Math.abs(sx);
+            const b1=mirror?-n.a2:n.a1, b2=mirror?-n.a1:n.a2;
+            n.a1=b1+rot;n.a2=b2+rot;
+          } else {out.push({kind:"circle",center:F(n.center),radius:n.radius*Math.max(Math.abs(sx),Math.abs(sy)),layer:n.layer});continue;}
+        }
+        out.push(n);
+      }
+    }
+    return out;
+  }
+  // 解析结果 → geom 零件（按 DXF 源图层分组，一个图层一个零件）
+  function dxfToGeomParts(doc,opts){
+    opts=opts||{};
+    const counts={},skipped={},layerMap={},unsupported=new Set();
+    const byLayer=new Map();
+    const push=(prim,srcLayer)=>{
+      if(!prim)return;
+      if(!byLayer.has(srcLayer))byLayer.set(srcLayer,[]);
+      byLayer.get(srcLayer).push(prim);
+    };
+    const walk=(ents,depth)=>{
+      for(const e of ents){
+        const src=String(recVal(e.r,8,"0")).trim()||"0";
+        if(e.t==="INSERT"){
+          const ip=dxfInsertPrims(e,doc,depth);
+          if(ip===null){skipped["INSERT(块缺失)"]=(skipped["INSERT(块缺失)"]||0)+1;continue;}
+          counts.INSERT=(counts.INSERT||0)+1;
+          for(const q of ip)push(q,src);
+          continue;
+        }
+        if(e.t==="ATTRIB"||e.t==="SEQEND"||e.t==="VERTEX")continue;
+        const prims=dxfEntPrims(e,mapDXFLayer(src,doc.layers));
+        if(!prims.length){
+          if(!KNOWN_ENT[e.t]){unsupported.add(e.t);}
+          else skipped[e.t]=(skipped[e.t]||0)+1;
+          continue;
+        }
+        counts[e.t]=(counts[e.t]||0)+1;
+        for(const q of prims)push(q,src);
+      }
+    };
+    // BLOCKS 里的实体不进主图（只通过 INSERT 引用），这里只走 ENTITIES
+    walk(doc.entities,0);
+    const uIn=doc.insunits==null?null:(INSUNITS_MM[doc.insunits]||null);
+    const fromMM=uIn==null?1:uIn;
+    const toMM=UNIT_MM[opts.units]||1;
+    const f=fromMM/toMM;                       // 源坐标 → 当前文档单位
+    const parts=[];
+    for(const [src,prims] of byLayer){
+      const scaled=f===1?prims:prims.map(q=>scalePrim(q,f));
+      const bb=geomBBoxLocal(scaled);
+      const cen=bb?[(bb.minX+bb.maxX)/2,(bb.minY+bb.maxY)/2]:[0,0];
+      // 存局部坐标（相对中心），输出时再加回 (cx,cy) —— 见 partToPrimitives 的 geom 分支
+      const local=scaled.map(q=>movePrim(q,-cen[0],-cen[1]));
+      const lay=mapDXFLayer(src,doc.layers);
+      layerMap[src]=lay;
+      parts.push({_id:"",type:"geom",_name:`导入 ${src}`,cx:r4(cen[0]),cy:r4(cen[1]),
+        geom:local,layer:lay,srcLayer:src,out2d:true,out3d:false,autoDim:false,thick:12,rot:0,qty:1,mat:"",mirror:""});
+    }
+    return {parts,counts,skipped,unsupported:[...unsupported],layerMap,
+      units:{dxf:doc.insunits,inMM:fromMM,doc:opts.units||"mm",factor:f},
+      layers:Object.keys(doc.layers).length,blocks:Object.keys(doc.blocks).length,
+      total:Object.keys(counts).reduce((s,k)=>s+counts[k],0)};
+  }
+  // 已知但不产生图元的实体（空圆 / 空文字 / 空折线）—— 与「不支持的类型」区分开，
+  // 否则用户会看到「不支持 TEXT」这种误导性提示。
+  const KNOWN_ENT={LINE:1,CIRCLE:1,ARC:1,LWPOLYLINE:1,POLYLINE:1,POINT:1,TEXT:1,MTEXT:1,ELLIPSE:1,INSERT:1,ATTRIB:1,SEQEND:1,VERTEX:1};
+  // 局部坐标 ↔ 绝对坐标的平移。刻意**不做 r4 舍入**：
+  // 导入时要先移到局部、输出时再加回 (cx,cy)，两次舍入会在 1e-4 量级上
+  // 反复跨过边界，让「导出 → 导入」的往返出现肉眼可见的 0.001 级偏差。
+  // 精度只在写 spec JSON 时收（compactGeom）。
+  function movePrim(q,dx,dy){
+    const S=p=>[(+p[0]||0)+dx,(+p[1]||0)+dy];
+    if(q.kind==="line")return {...q,p1:S(q.p1),p2:S(q.p2)};
+    if(q.kind==="circle"||q.kind==="arc")return {...q,center:S(q.center)};
+    if(q.kind==="polyline")return {...q,points:(q.points||[]).map(S)};
+    if(q.kind==="point"||q.kind==="text")return {...q,p:S(q.p)};
+    return q;
+  }
+  // spec JSON 里的几何量只留 4 位小数：DXF 导入动辄上千条图元，
+  // 全精度序列化会让 JSON 体积翻几倍，而 1e-4 对制图精度已足够。
+  function compactGeom(geom){
+    const P=p=>[r4(+p[0]||0),r4(+p[1]||0)];
+    return (geom||[]).map(q=>{
+      if(q.kind==="line")return {kind:"line",p1:P(q.p1),p2:P(q.p2),layer:q.layer};
+      if(q.kind==="circle")return {kind:"circle",center:P(q.center),radius:r4(q.radius),layer:q.layer};
+      if(q.kind==="arc")return {kind:"arc",center:P(q.center),radius:r4(q.radius),a1:r4(q.a1),a2:r4(q.a2),layer:q.layer};
+      if(q.kind==="polyline")return {kind:"polyline",points:(q.points||[]).map(P),closed:!!q.closed,layer:q.layer};
+      if(q.kind==="point")return {kind:"point",p:P(q.p),layer:q.layer};
+      if(q.kind==="text")return {kind:"text",p:P(q.p),value:String(q.value==null?"":q.value),
+        height:r4(q.height||3),layer:q.layer,align:q.align};
+      return null;
+    }).filter(Boolean);
+  }
+  function scalePrim(q,f){
+    // 同样不做 r4 舍入，理由见 movePrim
+    const S=p=>[(+p[0]||0)*f,(+p[1]||0)*f];
+    if(q.kind==="line")return {...q,p1:S(q.p1),p2:S(q.p2)};
+    if(q.kind==="circle"||q.kind==="arc")return {...q,center:S(q.center),radius:(+q.radius||0)*f};
+    if(q.kind==="polyline")return {...q,points:(q.points||[]).map(S)};
+    if(q.kind==="point")return {...q,p:S(q.p)};
+    if(q.kind==="text")return {...q,p:S(q.p),height:(+q.height||3)*f};
+    return q;
+  }
+
+  /* ---------- 打印 / PDF 出图（G5） ---------- */
+  // 图幅（mm）：ISO 216 A 系列，横放时宽高互换
+  const PAPER={A4:[210,297],A3:[297,420],A2:[420,594],A1:[594,841],A0:[841,1189]};
+  const PX_PER_MM=96/25.4;                     // 仅用于提示，不影响矢量输出
+  // 计算分幅方案：把图纸内容按「比例 k（mm 纸 / 1 模型单位）」铺到图幅上。
+  //   mode="fit"  → 缩放到正好装进一页（k 由内容决定）
+  //   mode="1:1"  → k = 单位换算系数（1 模型 mm = 1 纸 mm），超出图幅时平铺分幅
+  //   mode="ratio"→ k = 系数 / n（1:n 缩尺），超出图幅时平铺分幅
+  // 分幅是激光 / CNC 出图的实际需求：1:1 的 A0 图纸打印在 A4 上必须切成 16 张。
+  function printSheets(state,opts){
+    opts=Object.assign({paper:"A4",landscape:true,mode:"fit",ratio:1,margin:10,tile:true},opts||{});
+    const pp=PAPER[opts.paper]||PAPER.A4;
+    const PW=opts.landscape?pp[1]:pp[0], PH=opts.landscape?pp[0]:pp[1];
+    const m=Math.max(0,Math.min(+opts.margin||0,Math.min(PW,PH)/2-5));
+    const aw=Math.max(PW-2*m,1), ah=Math.max(PH-2*m,1);
+    const prims=buildPrimitives(state);
+    const bb=geomBBox(prims);
+    const bw=Math.max(bb.maxX-bb.minX,1e-6), bh=Math.max(bb.maxY-bb.minY,1e-6);
+    const uf=UNIT_MM[state.units]||1;          // 1 模型单位 = uf mm
+    let k,ratioLabel;
+    if(opts.mode==="1:1"){k=uf;ratioLabel="1:1";}
+    else if(opts.mode==="ratio"){
+      const n=+opts.ratio||1;
+      k=uf/Math.max(n,1e-6);
+      ratioLabel=n>=1?`1:${r4(n)}`:`${r4(1/n)}:1`;
+    } else {
+      k=Math.min(aw/bw,ah/bh);
+      ratioLabel=k>=uf?`放大 ${r4(k/uf)}:1`:`1:${r4(uf/Math.max(k,1e-9))}`;
+      ratioLabel="适应图幅（"+ratioLabel+"）";
+    }
+    k=Math.max(k,1e-9);
+    const cols=Math.max(1,Math.ceil(bw*k/aw-1e-9));
+    const rows=Math.max(1,Math.ceil(bh*k/ah-1e-9));
+    const single=cols===1&&rows===1;
+    const total=opts.tile===false?1:cols*rows;
+    const cw=aw/k, ch=ah/k;                    // 单张图纸覆盖的模型窗口尺寸
+    const sheets=[];
+    for(let i=0;i<total;i++){
+      const row=Math.floor(i/cols), col=i%cols;
+      const x0=bb.minX+col*cw;
+      // 模型 +y 向上、纸面第 0 行在最上方，所以第 row 行的**上边界**从 maxY 往下退
+      const y1=bb.maxY-row*ch, y0=y1-ch;
+      sheets.push({index:i+1,total,row,col,x0,y0,x1:x0+cw,y1,
+        label:`第 ${i+1}/${total} 张 · R${row+1}C${col+1}`});
+    }
+    return {paper:{w:PW,h:PH,key:opts.paper,landscape:!!opts.landscape},margin:m,
+      area:{w:aw,h:ah},scale:k,ratioLabel,cols,rows,single,tiled:!single,
+      overflow:bw*k>aw+1e-9||bh*k>ah+1e-9,content:{minX:bb.minX,minY:bb.minY,maxX:bb.maxX,maxY:bb.maxY,w:bw,h:bh},
+      sheets,prims,pxPerMm:PX_PER_MM};
+  }
+  // 单张图纸的 SVG：坐标系直接用「纸面 mm」，内容用一层 transform 映射进去。
+  // 线宽 / 字高按「纸面 mm」给定再除以 k 换算回模型单位，这样 1:1 与 1:10 的图
+  // 在纸上看起来一样粗、一样大 —— 这正是制图规范要求的行为。
+  function sheetSVG(prims,sh,P,opts){
+    opts=opts||{};
+    const k=P.scale,m=P.margin;
+    const lw=(opts.lineWidthMM||0.25)/k;
+    const f=(v,n)=>Number(v).toFixed(n==null?3:n);
+    const map=(x,y)=>[(x-sh.x0)*k+m, (sh.y1-y)*k+m];
+    const disp=v=>String(v).replace(/%%C/g,"Ø").replace(/%%D/g,"°").replace(/%%P/g,"±");
+    const dashAttr=l=>{const pat=ltPattern(l);return pat.length?` stroke-dasharray="${pat.map(v=>Math.abs(v)*k).join(" ")}"`:"";};
+    let body="";
+    for(const p of prims){
+      const c=SVG_COL[p.layer]||"#555", da=dashAttr(p.layer);
+      const sw=f(lw);
+      if(p.kind==="line"){const a=map(...p.p1),b=map(...p.p2);
+        body+=`<line x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(b[0])}" y2="${f(b[1])}" stroke="${c}" stroke-width="${sw}"${da}/>`;}
+      else if(p.kind==="circle"){const a=map(...p.center);
+        body+=`<circle cx="${f(a[0])}" cy="${f(a[1])}" r="${f(p.radius*k)}" fill="none" stroke="${c}" stroke-width="${sw}"${da}/>`;}
+      else if(p.kind==="arc"){const a=map(...p.center);
+        const A=map(p.center[0]+p.radius*Math.cos(p.a1*D2R),p.center[1]+p.radius*Math.sin(p.a1*D2R));
+        const B=map(p.center[0]+p.radius*Math.cos(p.a2*D2R),p.center[1]+p.radius*Math.sin(p.a2*D2R));
+        const large=(p.a2-p.a1)>180?1:0;
+        body+=`<path d="M ${f(A[0])} ${f(A[1])} A ${f(p.radius*k)} ${f(p.radius*k)} 0 ${large} 0 ${f(B[0])} ${f(B[1])}" fill="none" stroke="${c}" stroke-width="${sw}"${da}/>`;}
+      else if(p.kind==="polyline"){const pts=p.points.map(pt=>map(pt[0],pt[1]).map(v=>f(v)).join(",")).join(" ");
+        body+=p.closed?`<polygon points="${pts}" fill="none" stroke="${c}" stroke-width="${sw}"${da}/>`
+                      :`<polyline points="${pts}" fill="none" stroke="${c}" stroke-width="${sw}"${da}/>`;}
+      else if(p.kind==="point"){const a=map(...p.p);
+        body+=`<circle cx="${f(a[0])}" cy="${f(a[1])}" r="${f(lw*1.5)}" fill="${c}"/>`;}
+      else if(p.kind==="text"){
+        const a=map(...p.p);
+        // 字高下限 2.5mm：缩到 1:10 时模型里 3mm 的字只有 0.3mm，纸上根本看不见
+        const fs=Math.max((+p.height||3)*k,opts.minTextMM||2.5);
+        const anc=p.align==="start"?"start":p.align==="end"?"end":"middle";
+        body+=`<text x="${f(a[0])}" y="${f(a[1])}" font-size="${f(fs,2)}" fill="${c}" text-anchor="${anc}" dominant-baseline="middle" font-family="sans-serif">${escXML(disp(p.value))}</text>`;}
+      else if(p.kind==="dim"){
+        const g=dimGeom(p);
+        for(const [a,b] of g.lines){const A=map(...a),B=map(...b);
+          body+=`<line x1="${f(A[0])}" y1="${f(A[1])}" x2="${f(B[0])}" y2="${f(B[1])}" stroke="${c}" stroke-width="${f(lw*0.8)}"/>`;}
+        const t=map(...g.text.p);
+        const fs=Math.max(g.text.h*k,opts.minTextMM||2.5);
+        body+=`<text x="${f(t[0])}" y="${f(t[1])}" font-size="${f(fs,2)}" fill="${c}" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif">${escXML(disp(g.text.v))}</text>`;
+      }
+    }
+    // 打印外框：画在图幅可打印区边界（可选）。这是「图纸」的边线，与标题栏无关。
+    if(opts.frame!==false){
+      body+=`<rect x="${f(m)}" y="${f(m)}" width="${f(P.area.w)}" height="${f(P.area.h)}" fill="none" stroke="#1f2329" stroke-width="${f((opts.frameWidthMM||0.5))}"/>`;
+    }
+    const wmm=P.paper.w,hmm=P.paper.h;
+    // clipPath 的 id 必须每张图纸唯一：分幅时多张 SVG 嵌在同一个 HTML 文档里，
+    // 共用一个 id 会让所有图纸都用第一张的裁剪窗口（HTML 的 id 是文档级唯一的）。
+    const cid="cadclip"+(opts.clipId||sh.index);
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${wmm}mm" height="${hmm}mm" viewBox="0 0 ${wmm} ${hmm}">`
+      +`<defs><clipPath id="${cid}"><rect x="${f(m)}" y="${f(m)}" width="${f(P.area.w)}" height="${f(P.area.h)}"/></clipPath></defs>`
+      +`<rect x="0" y="0" width="${wmm}" height="${hmm}" fill="#ffffff"/>`
+      +`<g clip-path="url(#${cid})">${body}</g></svg>`;
+  }
+  const escXML=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  // 完整打印文档：@page 指定纸张，每张图纸一个 .sheet（page-break 分页）。
+  // 交给浏览器打印 → 「另存为 PDF」即得矢量 PDF，不需要引入任何 PDF 库。
+  function printHTML(state,opts){
+    const P=printSheets(state,opts);
+    const name=escXML(state.docName||"drawing");
+    const body=P.sheets.map(sh=>{
+      const svg=sheetSVG(P.prims,sh,P,opts);
+      const lbl=P.single?"":`<div class="lbl">${escXML(sh.label)} · 比例 ${escXML(P.ratioLabel)}</div>`;
+      return `<div class="sheet">${svg}${lbl}</div>`;
+    }).join("\n");
+    return `<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>${name} · 打印</title>
+<style>
+@page{size:${P.paper.w}mm ${P.paper.h}mm;margin:0}
+html,body{margin:0;padding:0;background:#fff;color:#111}
+.sheet{width:${P.paper.w}mm;height:${P.paper.h}mm;position:relative;overflow:hidden;background:#fff;
+  page-break-after:always;break-after:page}
+.sheet:last-child{page-break-after:auto;break-after:auto}
+.sheet svg{display:block}
+.lbl{position:absolute;left:4mm;bottom:1.5mm;font:3mm/1.4 sans-serif;color:#555}
+@media screen{.sheet{box-shadow:0 0 0 1px #ddd;margin:0 auto 12px}}
+</style></head><body>
+${body}
+</body></html>`;
+  }
+
+  /* ---------- 测量工具（G6） ---------- */
+  // 纯几何计算，与 UI 解耦：输入模式 + 拾取点 + 图元表，输出「要画的线 + 要显示的文字 + 数值」。
+  // 抽成纯函数是为了让回归测试直接校验数值，不必去戳画布像素。
+  const MEAS_MODES={dist:"距离",angle:"角度",radius:"半径 / 直径",area:"面积 / 周长"};
+  // 找离 pt 最近的圆 / 弧（模型坐标，tol 为模型单位容差）
+  function pickCircle(prims,pt,tol){
+    let best=tol,null_=null;
+    for(const p of prims){
+      if(p.kind!=="circle"&&p.kind!=="arc")continue;
+      const d=Math.abs(Math.hypot(pt[0]-p.center[0],pt[1]-p.center[1])-p.radius);
+      if(d<best){best=d;null_=p;}
+    }
+    return null_;
+  }
+  // 找离 pt 最近的闭合轮廓（折线 closed / 圆）
+  function pickLoop(prims,pt,tol){
+    const d2seg=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],L=dx*dx+dy*dy;
+      let t=L?((p[0]-a[0])*dx+(p[1]-a[1])*dy)/L:0;t=t<0?0:t>1?1:t;
+      return Math.hypot(p[0]-(a[0]+t*dx),p[1]-(a[1]+t*dy));};
+    let best=tol,hit=null;
+    for(const p of prims){
+      if(p.kind==="circle"){const d=Math.abs(Math.hypot(pt[0]-p.center[0],pt[1]-p.center[1])-p.radius);if(d<best){best=d;hit=p;}}
+      else if(p.kind==="polyline"&&p.closed){
+        const q=p.points;
+        for(let i=0;i<q.length;i++){const d=d2seg(pt,q[i],q[(i+1)%q.length]);if(d<best){best=d;hit=p;}}
+      }
+    }
+    return hit;
+  }
+  // 环的几何属性：有向面积取绝对值，周长按顶点串，形心用面积加权公式
+  function loopProps(loop){
+    if(loop.kind==="circle"){
+      return {area:Math.PI*loop.radius*loop.radius,perimeter:2*Math.PI*loop.radius,
+        centroid:[loop.center[0],loop.center[1]]};
+    }
+    // 闭合折线常常把首顶点在末尾再写一遍（DXF 的 LWPOLYLINE、本工具 plate 的外形都是这样）。
+    // 先摘掉这个重复点 —— 否则顶点平均会被它拉偏，报出来的「形心」根本不是形心。
+    let q=loop.points||[];
+    if(q.length>1){
+      const a=q[0],b=q[q.length-1];
+      if(Math.abs(a[0]-b[0])<1e-9&&Math.abs(a[1]-b[1])<1e-9)q=q.slice(0,-1);
+    }
+    let A2=0,P=0,cx=0,cy=0;
+    for(let i=0;i<q.length;i++){
+      const a=q[i],b=q[(i+1)%q.length];
+      const cr=a[0]*b[1]-b[0]*a[1];        // 鞋带公式的叉积项
+      A2+=cr;
+      P+=Math.hypot(b[0]-a[0],b[1]-a[1]);
+      cx+=(a[0]+b[0])*cr;cy+=(a[1]+b[1])*cr;
+    }
+    const area=Math.abs(A2)/2;
+    // 面积加权的多边形形心：Cx = Σ(x_i+x_{i+1})·cr / (3·A2)。
+    // A2≈0 表示退化（共线 / 零面积），退回顶点平均以免除零。
+    const cen=Math.abs(A2)<1e-12
+      ? [q.reduce((s,a)=>s+a[0],0)/q.length,q.reduce((s,a)=>s+a[1],0)/q.length]
+      : [cx/(3*A2),cy/(3*A2)];
+    return {area,perimeter:P,centroid:[cen[0],cen[1]]};
+  }
+  function measureGeom(mode,pts,prims,tol){
+    const lines=[],out={mode,ok:false,values:{},label:"",lines:[]};
+    const need={dist:2,angle:3,radius:1,area:1}[mode]||2;
+    if(!pts||pts.length<need)return out;
+    // 结果里必须带上要画的线段：画布叠加层直接取 R.lines，
+    // 之前只往局部变量里 push、忘了挂到 out 上，ok=true 却没有 lines（叠加层会抛错）。
+    out.lines=lines;
+    const T=tol==null?1e9:tol;
+    if(mode==="dist"){
+      const [a,b]=pts;
+      const dx=b[0]-a[0],dy=b[1]-a[1],L=Math.hypot(dx,dy);
+      let ang=Math.atan2(dy,dx)/D2R;if(ang<0)ang+=360;
+      lines.push([a,b]);
+      // 顺带画出 ΔX / ΔY 两条直角边，一眼看出分量
+      lines.push([a,[b[0],a[1]]]);
+      lines.push([[b[0],a[1]],b]);
+      out.ok=true;
+      out.values={dx:r4(dx),dy:r4(dy),dist:r4(L),angle:r4(ang)};
+      out.label=`距离 ${r4(L)} · ΔX ${r4(dx)} · ΔY ${r4(dy)} · 角 ${r4(ang)}°`;
+      out.text={p:[(a[0]+b[0])/2,(a[1]+b[1])/2],v:r4(L)};
+    } else if(mode==="angle"){
+      const [a,v,b]=pts;
+      const u=[a[0]-v[0],a[1]-v[1]],w=[b[0]-v[0],b[1]-v[1]];
+      const la=Math.hypot(u[0],u[1]),lb=Math.hypot(w[0],w[1]);
+      if(la<1e-9||lb<1e-9)return out;
+      let deg=Math.acos(Math.max(-1,Math.min(1,(u[0]*w[0]+u[1]*w[1])/(la*lb))))/D2R;
+      lines.push([v,a]);lines.push([v,b]);
+      const rr=Math.min(la,lb)*0.35;
+      const a1=Math.atan2(u[1],u[0]),a2=Math.atan2(w[1],w[0]);
+      let sw=a2-a1;while(sw<=0)sw+=2*Math.PI;while(sw>2*Math.PI)sw-=2*Math.PI;
+      const N=Math.max(6,Math.ceil(sw/(6*D2R))),arc=[];
+      for(let i=0;i<=N;i++){const t=a1+sw*i/N;arc.push([v[0]+rr*Math.cos(t),v[1]+rr*Math.sin(t)]);}
+      for(let i=0;i<N;i++)lines.push([arc[i],arc[i+1]]);
+      out.ok=true;
+      out.values={angle:r4(deg),lenA:r4(la),lenB:r4(lb)};
+      out.label=`夹角 ${r4(deg)}° · 两边长 ${r4(la)} / ${r4(lb)}`;
+      out.text={p:arc[Math.floor(N/2)],v:r4(deg)+"°"};
+    } else if(mode==="radius"){
+      const c=pickCircle(prims,pts[0],T);
+      if(!c)return out;
+      const r=c.radius,ct=c.center;
+      lines.push([ct,[ct[0]+r,ct[1]]]);
+      lines.push([ct,[ct[0]-r,ct[1]]]);
+      if(c.kind==="arc"){
+        lines.push([[ct[0]+r*Math.cos(c.a1*D2R),ct[1]+r*Math.sin(c.a1*D2R)],
+                    [ct[0]+r*Math.cos(c.a2*D2R),ct[1]+r*Math.sin(c.a2*D2R)]]);
+      }
+      out.ok=true;
+      out.values={r:r4(r),d:r4(2*r),cx:r4(ct[0]),cy:r4(ct[1]),kind:c.kind};
+      out.label=`R${r4(r)} · Ø${r4(2*r)} · 圆心 (${r4(ct[0])}, ${r4(ct[1])})`;
+      out.text={p:[ct[0]+r*0.5,ct[1]],v:"R"+r4(r)};
+      out.prim=c;
+    } else if(mode==="area"){
+      const loop=pickLoop(prims,pts[0],T);
+      if(!loop)return out;
+      const pr=loopProps(loop);
+      const q=loop.kind==="circle"
+        ? (()=>{const a=[];for(let i=0;i<64;i++){const t=2*Math.PI*i/64;a.push([loop.center[0]+loop.radius*Math.cos(t),loop.center[1]+loop.radius*Math.sin(t)]);}return a;})()
+        : loop.points;
+      for(let i=0;i<q.length;i++)lines.push([q[i],q[(i+1)%q.length]]);
+      out.ok=true;
+      out.values={area:r4(pr.area),perimeter:r4(pr.perimeter),centroid:[r4(pr.centroid[0]),r4(pr.centroid[1])],kind:loop.kind};
+      out.label=`面积 ${r4(pr.area)} · 周长 ${r4(pr.perimeter)}`;
+      out.text={p:pr.centroid,v:r4(pr.area)};
+      out.prim=loop;
+    }
+    return out;
+  }
+
   function specFromState(state){
     return {
       name:state.docName, units:state.units, title_block:!!state.titleBlock,
@@ -1523,6 +2248,8 @@ const CadCore = (function(){
         ...(p.type==="bolt"?{cx:p.cx,cy:p.cy,s:p.s,k:p.k,d:p.d,l:p.l}:{}),
         ...(p.type==="bearing"?{cx:p.cx,cy:p.cy,d:p.d,D:p.D,B:p.thick}:{}),
         ...(p.type==="pin"?{cx:p.cx,cy:p.cy,d:p.d,l:p.l}:{}),
+        // 自由图形（DXF 导入）：几何量较大，只保留 4 位小数，避免 spec JSON 膨胀
+        ...(p.type==="geom"?{cx:p.cx,cy:p.cy,layer:p.layer||"Part",geom:compactGeom(p.geom)}:{}),
         thick:p.thick, out2d:p.out2d!==false, out3d:p.out3d===true, autoDim:!!p.autoDim, rot:p.rot||0, qty:p.qty||1,
         mirror:p.mirror||"",
         mat:p.mat||"", _name:p._name
@@ -1841,14 +2568,17 @@ const CadCore = (function(){
   }
 
   return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP,threeViews,meshEdges,projEdges,toGCode,dimGeom,gcodeSegs,chainSegs,autoDims,mirrorPrims,partToPrimitives,viewInfo:_viewInfo,ringSampler,ringBandAngles,
-    LINE_TYPES,LAYER_LTYPE,ltOf,ltPattern,dashOf,ltypeTableDXF,dropCoincident,dedupeSegs};
+    LINE_TYPES,LAYER_LTYPE,ltOf,ltPattern,dashOf,ltypeTableDXF,dropCoincident,dedupeSegs,
+    // 第八轮（P2 交付包）新增
+    parseDXF,dxfToGeomParts,dxfPairs,mapDXFLayer,scalePrim,movePrim,geomBBoxLocal,compactGeom,
+    PAPER,printSheets,printHTML,sheetSVG,MEAS_MODES,measureGeom,pickCircle,pickLoop,loopProps};
 })();
 
 /* =========================================================================
  * UI 层
  * ========================================================================= */
 (function(){
-  const TYPE_LABEL={flange:"法兰",gear:"齿轮",plate:"带孔板",bracket:"支架",shaft:"轴",tube:"管",cone:"圆锥",nut:"螺母",bolt:"螺栓",bearing:"轴承",pin:"圆锥销",dim:"标注"};
+  const TYPE_LABEL={flange:"法兰",gear:"齿轮",plate:"带孔板",bracket:"支架",shaft:"轴",tube:"管",cone:"圆锥",nut:"螺母",bolt:"螺栓",bearing:"轴承",pin:"圆锥销",dim:"标注",geom:"自由图形"};
   // 这些类型的 3D 厚度取自 thick；nut 用 m、bolt 用 k/l、pin 用 l，故不出 thick 输入框
   const THICK_TYPES={flange:1,gear:1,plate:1,bracket:1,tube:1,shaft:1,cone:1,bearing:1};
   // 单位换算：以 mm 为基准
@@ -1949,6 +2679,9 @@ const CadCore = (function(){
     // 这样在样式之间来回切换不会把已填好的数值丢掉。
     if(type==="dim")return {...base,style:"linear",cx:-50,cy:-95,len:100,ang:0,off:-18,
       r:25,dir:45,a1:0,a2:90,ar:30,text:"",out3d:false,autoDim:false};
+    // 自由几何（DXF 导入载体）：默认一个空的正方形示例，方便手动试验
+    if(type==="geom")return {...base,cx:0,cy:0,layer:"Part",out3d:false,autoDim:false,
+      geom:[{kind:"polyline",points:[[-40,-25],[40,-25],[40,25],[-40,25]],closed:true,layer:"Part"}]};
     return base;
   }
   function demoState(){
@@ -2085,20 +2818,30 @@ const CadCore = (function(){
       }
       rows+=`<div class="row"><label>标注文字</label>
         <input type="text" data-k="text" value="${esc(p.text||"")}" placeholder="留空 = 按实测自动计算"></div>`;
+    } else if(p.type==="geom"){
+      // 自由图形：几何本体不可在表单里逐条编辑（那是图形编辑器的事），
+      // 这里只给定位 / 旋转 / 镜像 / 显示开关，外加一份图元构成摘要。
+      rows+=num("定位 X","cx",p.cx)+num("定位 Y","cy",p.cy);
+      rows+=sel("源图层","layer",p.layer||"Part",
+        ["Part","Holes","Center","Hidden","Dim","View","Text","Frame"].map(k=>({v:k,t:k})));
+      rows+=`<div class="row"><label>图元</label><span class="ro-val">${esc(partSpec(p))}</span></div>`;
     }
     // 手动标注没有实体：不显示「出 3D / 自动标注 / 数量 / 材料」这些对它无意义的字段，
     // 否则用户会以为勾了就有用。只留「出 2D」（= 显示开关）与旋转 / 镜像。
+    // 自由图形（DXF 导入）同理：它只有线条，出 3D / 自动标注 / 数量 / 材料全无意义。
     const isDim=p.type==="dim";
-    const checks=isDim
+    const isGeom=p.type==="geom";
+    const isFlat=isDim||isGeom;
+    const checks=isFlat
       ? `<div class="checks">
-        <label class="check"><input type="checkbox" data-k="out2d" ${p.out2d!==false?"checked":""}> 显示标注</label>
+        <label class="check"><input type="checkbox" data-k="out2d" ${p.out2d!==false?"checked":""}> ${isGeom?"显示图形":"显示标注"}</label>
       </div>`
       : `<div class="checks">
         <label class="check"><input type="checkbox" data-k="out2d" ${p.out2d!==false?"checked":""}> 出 2D</label>
         <label class="check"><input type="checkbox" data-k="out3d" ${p.out3d===true?"checked":""}> 出 3D</label>
         <label class="check"><input type="checkbox" data-k="autoDim" ${p.autoDim?"checked":""}> 自动标注</label>
       </div>`;
-    const tail=isDim
+    const tail=isFlat
       ? `${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}
          ${sel("镜像","mirror",p.mirror||"",[{v:"",t:"不镜像"},{v:"x",t:"左右翻转 X"},{v:"y",t:"上下翻转 Y"}])}`
       : `${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}${num("数量","qty",p.qty||1)}
@@ -2111,7 +2854,7 @@ const CadCore = (function(){
         <input type="text" data-k="_name" value="${esc(p._name)}" placeholder="零件名" style="width:120px;padding:3px 8px;font-size:12px">
       </h3>
       ${checks}
-      ${(!isDim&&p.out3d===true&&THICK_TYPES[p.type])?(p.type==="cone"?num("高度 h","thick",p.thick):p.type==="bearing"?num("宽度 B","thick",p.thick):num("厚度 thick","thick",p.thick)):""}
+      ${(!isFlat&&p.out3d===true&&THICK_TYPES[p.type])?(p.type==="cone"?num("高度 h","thick",p.thick):p.type==="bearing"?num("宽度 B","thick",p.thick):num("厚度 thick","thick",p.thick)):""}
       ${tail}
     `;
     partForm.querySelectorAll("input,select").forEach(inp=>{
@@ -2327,6 +3070,11 @@ const CadCore = (function(){
       } else if(p.kind==="dim"){
         // 统一走 dimGeom：线性 / 半径 / 直径 / 角度四种样式的可见线段都能被命中
         for(const [a,b] of CadCore.dimGeom(p).lines)segs.push([tf(a[0],a[1]),tf(b[0],b[1]),p._pid]);
+      } else if(p.kind==="point"||p.kind==="text"){
+        // 点 / 文字退化成零长度线段：distSeg 在 L=0 时退化为「点到该点的距离」，
+        // 于是它们也能被点选（DXF 导入的纯文字图层否则在画布上完全点不中）。
+        const q=tf(p.p[0],p.p[1]);
+        segs.push([q,q,p._pid]);
       }
     }
     return segs;
@@ -2517,6 +3265,8 @@ const CadCore = (function(){
       ctx.restore();
       ctx.setLineDash([]);ctx.lineWidth=1.4;
     }
+    // 测量叠加层：画在最后，保证不被几何线盖住
+    if(measOn()&&activeTab==="2d")drawMeasureOverlay(ctx,tf);
     updateLayerUI(COL,prims);
     statHint.textContent=`零件 ${state.parts.length} · 图元 ${prims.length}`;
   }
@@ -2664,6 +3414,8 @@ const CadCore = (function(){
         const v=p[k];
         if(v===undefined||v===null||k==="type"||k==="_id")continue;
         if(k==="holes"){np.holes=(Array.isArray(v)?v:[]).map(o=>({cx:+o.cx||0,cy:+o.cy||0,r:+o.r||0}));continue;}
+        // 自由图形的图元数组：过滤掉没有 kind 的脏数据，否则渲染时会静默画不出东西
+        if(k==="geom"){np.geom=(Array.isArray(v)?v:[]).filter(o=>o&&typeof o==="object"&&o.kind);continue;}
         if(k==="out2d"){np.out2d=v!==false;continue;}
         if(k==="out3d"){np.out3d=v===true;continue;}
         if(k==="autoDim"){np.autoDim=v!==false;continue;}
@@ -2797,6 +3549,8 @@ const CadCore = (function(){
         return;
       }
       abortInteraction();                    // 拖动/平移中按 Esc：放弃本次交互
+      // 测量优先：先清掉本次测量的拾取点 / 结果，再谈其它
+      if(measOn()&&(measure.pts.length||measure.result)){measReset();if(inField)e.target.blur();return;}
       if(inField)e.target.blur();
       return;
     }
@@ -2829,6 +3583,9 @@ const CadCore = (function(){
     state.parts.forEach(p=>{
       DIM_KEYS.forEach(k=>{if(typeof p[k]==="number"&&isFinite(p[k]))p[k]=r4(p[k]*f);});
       (p.holes||[]).forEach(o=>{o.cx=r4((+o.cx||0)*f);o.cy=r4((+o.cy||0)*f);o.r=r4((+o.r||0)*f);});
+      // 自由图形的坐标在 p.geom 里（不在 DIM_KEYS 覆盖的标量字段上），
+      // 漏掉它就会出现「切换单位后零件挪了、图元没缩放」的错位。
+      if(p.type==="geom"&&Array.isArray(p.geom))p.geom=p.geom.map(q=>CadCore.scalePrim(q,f));
     });
   }
 
@@ -2938,6 +3695,12 @@ const CadCore = (function(){
       if(st==="diameter")return `Ø${r4(2*(+p.r||0))}`;
       if(st==="angle")return `${r4((+p.a2||0)-(+p.a1||0))}°`;
       return `${p.len}`;}
+    if(t==="geom"){
+      const g=p.geom||[];const n={};
+      g.forEach(q=>{n[q.kind]=(n[q.kind]||0)+1;});
+      const order=["line","polyline","circle","arc","point","text"];
+      return `${g.length} 图元`+(g.length?"（"+order.filter(k=>n[k]).map(k=>`${k}×${n[k]}`).join(" ")+"）":"");
+    }
     return "";
   }
   // 单件材料密度：零件自选材料优先，否则用 BOM 面板的默认材料
@@ -2946,9 +3709,10 @@ const CadCore = (function(){
     return (isFinite(m)&&m>0)?m:fallback;
   }
   // 手动标注不是实体，没有体积 / 质量，BOM 里必须跳过。
+  // 自由图形（DXF 导入）同理：只有线条，没有实体体积，进 BOM 只会显示「无」。
   // 注意 data-i 仍要写 state.parts 的真实下标（qty 输入框靠它回写），
   // 所以显示序号用单独的计数器，不能直接用 forEach 的 i。
-  const isBomPart=p=>p.type!=="dim";
+  const isBomPart=p=>p.type!=="dim"&&p.type!=="geom";
   function renderBom(){
     const defMat=+$("bomMat").value;
     let rows="",totM=0,seq=0;
@@ -3222,6 +3986,20 @@ const CadCore = (function(){
     if(ptrs.size>2)return;
     if(activeTab==="2d"){
       const [W,H]=canvasSize(),[sx,sy]=toScreen(e.clientX,e.clientY);
+      // 测量模式是「只读」模式：左键专门用来拾取点，Shift+拖动专门用来平移视图。
+      // 刻意不让它落进下面的零件拖动分支 —— 一边量尺寸一边把零件拖走是很坏的手感，
+      // 而且测量时唯一的平移方式就是 Shift+拖动，不能又被「拖零件」抢走。
+      if(measOn()){
+        if(e.shiftKey){drag={x:e.clientX,y:e.clientY};cv.classList.add("dragging");e.preventDefault();return;}
+        const m0=toModel(e.clientX,e.clientY);
+        const snap=(measure.mode==="radius"||measure.mode==="area")
+          ? [r4(m0[0]),r4(m0[1])] : snapMeasurePoint(m0);
+        measure.pts.push(snap);
+        // 超过所需点数就当作「开始新一次测量」，否则永远停在上一次的结果上
+        if(measure.pts.length>measNeed())measure.pts=[snap];
+        measCompute();updateMeasureUI();draw();
+        e.preventDefault();return;
+      }
       const pid=hitPart(lastPrims,sx,sy,view2d.k>0?view2d.k:1,W,H,10);
       // 框选：在空白处按下就拉橡皮筋。按住 Shift 时退回平移，
       // 这样打开框选开关之后依然能平移视图，不必来回切。
@@ -3326,6 +4104,16 @@ const CadCore = (function(){
       draw();commitDebounced();
       return;
     }
+    if(measOn()&&activeTab==="2d"&&!drag){
+      const m0=toModel(e.clientX,e.clientY);
+      setCoordHint(m0[0],m0[1]);
+      measure.hover=snapMeasurePoint(m0);
+      // 半径 / 面积是「单击即选」，悬停时预拾取可以实时看到结果。
+      // 距离 / 角度只需要预览线，不必每帧重建读数面板。
+      if(measNeed()===1){measCompute();updateMeasureUI();}
+      draw();
+      return;
+    }
     if(!drag){hoverAt(e);return;}
     const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
     drag.x=e.clientX;drag.y=e.clientY;
@@ -3369,6 +4157,10 @@ const CadCore = (function(){
     if(!drag&&!move&&coordHint)coordHint.innerHTML="";
   });
   cv.addEventListener("dblclick",resetView);
+  // 右键清除本次测量（CAD 里右键 = 结束当前命令的习惯）
+  cv.addEventListener("contextmenu",e=>{
+    if(measOn()){e.preventDefault();measReset();}
+  });
   wrap.addEventListener("wheel",e=>{
     e.preventDefault();
     const dy=Math.max(-600,Math.min(600,e.deltaY||0));
@@ -3387,6 +4179,272 @@ const CadCore = (function(){
   },{passive:false});
 
   window.addEventListener("resize",draw);
+
+  /* ================= 第八轮（P2 交付包）：DXF 导入 / 打印·PDF / 测量 ================= */
+
+  // ---------- DXF 导入 ----------
+  // 导入结果 → geom 零件（CadCore.dxfToGeomParts 已按源图层分组）。
+  // 这里只负责「落到 state / 出报告 / 进撤销栈」。
+  function importDXFText(text,fileName){
+    let doc;
+    try{doc=CadCore.parseDXF(text);}
+    catch(e){toast("DXF 解析失败："+(e&&e.message||e));return null;}
+    if(!doc.entities.length){toast("这个 DXF 的 ENTITIES 段是空的，没有可导入的实体");return null;}
+    const r=CadCore.dxfToGeomParts(doc,{units:state.units});
+    if(!r.parts.length){toast("DXF 里没有可识别的几何实体");return null;}
+    r.parts.forEach(p=>{p._id=UID();state.parts.push(p);});
+    setSel(r.parts.map(p=>p._id));
+    syncHeader();commit();render();
+    renderDXFReport(r,fileName);
+    $("dxfMask").classList.add("show");
+    toast(`已导入 ${r.parts.length} 个图层 · ${r.total} 个实体`);
+    return r;
+  }
+  function renderDXFReport(r,fileName){
+    const u=r.units;
+    const rows=(o)=>Object.keys(o).sort().map(k=>`<tr><td>${esc(k)}</td><td class="mono">${o[k]}</td></tr>`).join("");
+    let h=`<h4>来源</h4><table><tbody>
+      <tr><th>文件</th><td class="mono">${esc(fileName||"-")}</td></tr>
+      <tr><th>实体总数</th><td class="mono">${r.total}</td></tr>
+      <tr><th>源图层数</th><td class="mono">${r.layers}</td></tr>
+      <tr><th>块定义数</th><td class="mono">${r.blocks}</td></tr>
+      <tr><th>单位</th><td class="mono">${u.dxf==null?"未声明 $INSUNITS（按 mm 处理）":`$INSUNITS=${u.dxf} → ${u.inMM} mm`}${
+        Math.abs(u.factor-1)>1e-9?` · 已按 ×${r4(u.factor)} 换算为 ${esc(u.doc)}`:""}</td></tr>
+    </tbody></table>`;
+    h+=`<h4>实体类型</h4><table><thead><tr><th>类型</th><th>数量</th></tr></thead><tbody>${rows(r.counts)}</tbody></table>`;
+    h+=`<h4>图层映射（源图层 → 本工具图层）</h4><table><thead><tr><th>源图层</th><th>映射到</th><th>图元数</th></tr></thead><tbody>`+
+      r.parts.map(p=>`<tr><td>${esc(p.srcLayer||"-")}</td><td>${esc(p.layer)}</td><td class="mono">${(p.geom||[]).length}</td></tr>`).join("")+
+      `</tbody></table>`;
+    if(r.unsupported.length)
+      h+=`<h4 class="warn">不支持的类型（已跳过）</h4><div class="warn">${r.unsupported.map(esc).join("、")}</div>`;
+    if(Object.keys(r.skipped).length)
+      h+=`<h4>已跳过的空 / 无效实体</h4><div>${Object.keys(r.skipped).map(k=>`${esc(k)} ×${r.skipped[k]}`).join("、")}</div>`;
+    h+=`<h4>结果</h4><div class="ok">已作为「自由图形」零件加入图纸（${r.parts.length} 个），可继续拖动 / 旋转 / 出图 / 出 DXF。</div>`;
+    $("dxfBody").innerHTML=h;
+  }
+  $("dxfImportBtn").addEventListener("click",()=>$("dxfInput").click());
+  $("dxfInput").addEventListener("change",e=>{
+    const inp=e.target,f=inp.files&&inp.files[0];
+    if(!f)return;
+    const fr=new FileReader();
+    fr.onload=()=>{importDXFText(String(fr.result),f.name);inp.value="";};
+    fr.onerror=()=>{toast("读取文件失败");inp.value="";};
+    fr.readAsText(f);
+  });
+  $("dxfClose").addEventListener("click",()=>$("dxfMask").classList.remove("show"));
+  $("dxfOk").addEventListener("click",()=>$("dxfMask").classList.remove("show"));
+
+  // ---------- 打印 / PDF ----------
+  const PRINT_DEF={paper:"A4",landscape:true,mode:"fit",ratio:1,margin:10,tile:true,frame:true};
+  const printOpts=Object.assign({},PRINT_DEF);
+  function renderPrintForm(){
+    const o=printOpts;
+    $("printForm").innerHTML=
+      `<div class="row"><label>图幅</label><select id="prPaper">`+
+        Object.keys(CadCore.PAPER).map(k=>`<option value="${k}"${k===o.paper?" selected":""}>${k} · ${CadCore.PAPER[k][0]}×${CadCore.PAPER[k][1]}</option>`).join("")+
+      `</select></div>`+
+      `<div class="row"><label>方向</label><select id="prLand">`+
+        `<option value="1"${o.landscape?" selected":""}>横向</option><option value="0"${o.landscape?"":" selected"}>纵向</option></select></div>`+
+      `<div class="row"><label>出图比例</label><select id="prMode">`+
+        `<option value="fit"${o.mode==="fit"?" selected":""}>适应图幅</option>`+
+        `<option value="1:1"${o.mode==="1:1"?" selected":""}>1:1 实际尺寸</option>`+
+        `<option value="ratio"${o.mode==="ratio"?" selected":""}>1:n 缩尺</option></select></div>`+
+      `<div class="row"><label>1:n 的 n</label><input type="number" id="prRatio" min="0.01" step="0.5" value="${o.ratio}"${o.mode==="ratio"?"":" disabled"}></div>`+
+      `<div class="row"><label>页边距 mm</label><input type="number" id="prMargin" min="0" max="40" value="${o.margin}"></div>`+
+      `<div class="row"><label>超出图幅时</label><select id="prTile">`+
+        `<option value="1"${o.tile?" selected":""}>自动分幅平铺（多页）</option>`+
+        `<option value="0"${o.tile?"":" selected"}>只出第一张（内容被裁）</option></select></div>`;
+    const bind=(id,key,fn)=>{const el=$(id);if(el)el.addEventListener("change",()=>{printOpts[key]=fn(el);updatePrintInfo();});};
+    bind("prPaper","paper",el=>el.value);
+    bind("prLand","landscape",el=>el.value==="1");
+    bind("prMode","mode",el=>{const m=el.value;const rr=$("prRatio");if(rr)rr.disabled=m!=="ratio";return m;});
+    bind("prRatio","ratio",el=>Math.max(0.01,+el.value||1));
+    bind("prMargin","margin",el=>Math.max(0,+el.value||0));
+    bind("prTile","tile",el=>el.value==="1");
+  }
+  function updatePrintInfo(){
+    const P=CadCore.printSheets(state,printOpts);
+    printStat.textContent=`${P.paper.w}×${P.paper.h} mm · ${P.sheets.length} 页 · 比例 ${P.ratioLabel}`;
+    let h=`<div>图幅 <b>${P.paper.w} × ${P.paper.h} mm</b>（${printOpts.landscape?"横向":"纵向"}，可打印区 ${r4(P.area.w)} × ${r4(P.area.h)} mm）</div>`
+        + `<div>出图比例 <b>${esc(P.ratioLabel)}</b> · 内容 ${r4(P.content.w)} × ${r4(P.content.h)} ${esc(state.units)}</div>`;
+    if(P.tiled)h+=`<div>分幅：<b>${P.cols} 列 × ${P.rows} 行 = ${P.sheets.length} 页</b></div>`;
+    if(P.overflow&&!P.tiled)h+=`<div class="warn">内容超出可打印区，只出第一张会被裁掉 —— 建议改用「自动分幅平铺」</div>`;
+    h+=`<div style="color:var(--muted)">输出为矢量图，在打印对话框里选「另存为 PDF」即得矢量 PDF（无限放大不糊）</div>`;
+    $("printInfo").innerHTML=h;
+    return P;
+  }
+  function openPrintWindow(doPrint){
+    const html=CadCore.printHTML(state,printOpts);
+    let w=null;
+    try{w=window.open("","_blank");}catch(e){w=null;}
+    if(w&&w.document){
+      w.document.open();w.document.write(html);w.document.close();
+      if(doPrint){try{w.focus();w.print();}catch(e){}}
+      toast(doPrint?"已发送到打印 · 在对话框选「另存为 PDF」":"已在新窗口打开打印预览");
+      return true;
+    }
+    // 弹窗被浏览器拦截：退回隐藏 iframe 通道（隐藏 iframe 也能触发打印）
+    let f=$("printFrame");
+    if(!f){f=document.createElement("iframe");f.id="printFrame";f.className="print-frame";document.body.appendChild(f);}
+    f.onload=()=>{if(doPrint){try{f.contentWindow.focus();f.contentWindow.print();}catch(e){}}};
+    f.srcdoc=html;
+    toast(doPrint?"已发送到打印（若没弹对话框，请允许本页打开打印窗口）":"已生成打印预览（弹窗被拦截，改用内置通道）");
+    return false;
+  }
+  $("printBtn").addEventListener("click",()=>{
+    renderPrintForm();updatePrintInfo();$("printMask").classList.add("show");
+  });
+  $("printClose").addEventListener("click",()=>$("printMask").classList.remove("show"));
+  $("printPreview").addEventListener("click",()=>openPrintWindow(false));
+  $("printGo").addEventListener("click",()=>openPrintWindow(true));
+
+  // ---------- 测量 ----------
+  // measure 是纯 UI 状态（不进 state / 撤销栈）：测量本身不改变图纸，
+  // 只有点「记录」时才把结果落成真的标注零件。
+  const measure={mode:"dist",pts:[],result:null,hover:null};
+  const measChk=$("measChk"),measMode=$("measMode");
+  const measOn=()=>!!(measChk&&measChk.checked);
+  const measNeed=()=>({dist:2,angle:3,radius:1,area:1}[measure.mode]||2);
+  const measTol=()=>12/(view2d.k>0?view2d.k:1);
+  const MEAS_HINT={dist:"依次点击两点：起点 → 终点",
+    angle:"依次点击三点：第 1 条边上的点 → 顶点 → 第 2 条边上的点",
+    radius:"点击一个圆或圆弧，读出半径 / 直径 / 圆心",
+    area:"点击一个闭合轮廓（整圆或闭合折线），读出面积 / 周长"};
+  function measReset(keepHover){
+    measure.pts=[];measure.result=null;
+    if(!keepHover)measure.hover=null;
+    updateMeasureUI();draw();
+  }
+  function measCompute(){
+    measure.result=CadCore.measureGeom(measure.mode,measure.pts,lastPrims,measTol());
+  }
+  // 拾取点：优先对象捕捉（端点 / 中点 / 圆心 / 象限点），其次栅格。
+  // 半径 / 面积模式不吸附 —— 吸附会把点从圆周上挪开，反而选不中。
+  function snapMeasurePoint(m){
+    const tol=measTol();
+    if(osnapOn()){
+      let best=null;
+      for(const q of primSnapPoints(lastPrims)){
+        const d=Math.hypot(q[0]-m[0],q[1]-m[1]);
+        if(d<tol&&(!best||d<best.d))best={d,pt:q};
+      }
+      if(best)return [r4(best.pt[0]),r4(best.pt[1])];
+    }
+    if(snapOn()){
+      const st=gridStep(view2d.k>0?view2d.k:1);
+      return [r4(snapTo(m[0],st)),r4(snapTo(m[1],st))];
+    }
+    return [r4(m[0]),r4(m[1])];
+  }
+  function updateMeasureUI(){
+    const panel=$("measurePanel");
+    if(!panel)return;
+    panel.classList.toggle("show",measOn());
+    cv.classList.toggle("measuring",measOn()&&activeTab==="2d");
+    if(!measOn())return;
+    $("mpTitle").textContent="测量 · "+(CadCore.MEAS_MODES[measure.mode]||measure.mode);
+    const R=measure.result;
+    let h="";
+    if(R&&R.ok){
+      const v=R.values;
+      h=`<div><b>${esc(R.label)}</b></div>`;
+      if(measure.mode==="dist")h+=`<div>ΔX ${v.dx} · ΔY ${v.dy} · 角 ${v.angle}°</div>`;
+      else if(measure.mode==="angle")h+=`<div>两边长 ${v.lenA} / ${v.lenB}</div>`;
+      else if(measure.mode==="radius")h+=`<div>圆心 (${v.cx}, ${v.cy}) · ${v.kind==="arc"?"圆弧":"整圆"}</div>`;
+      else h+=`<div>形心 (${v.centroid[0]}, ${v.centroid[1]})</div>`;
+      h+=`<div class="mp-hint">点「记录」可落成图纸上的标注；再点一次重新测量</div>`;
+    } else {
+      h=`<div class="mp-hint">${esc(MEAS_HINT[measure.mode]||"")}</div>`
+       +`<div>已拾取 ${measure.pts.length} / ${measNeed()} 点</div>`
+       +`<div class="mp-hint">Shift+拖动平移视图 · Esc 或右键清除</div>`;
+    }
+    $("mpBody").innerHTML=h;
+    $("mpRecord").disabled=!(R&&R.ok);
+  }
+  // 把测量结果落成真正的图纸标注：
+  //   距离 / 角度 / 半径 → 复用 dim 零件（于是白拿 DXF·SVG·拖动·撤销）
+  //   面积 → 没有对应的 dim 样式，用 geom 零件在形心放一段文字
+  function recordMeasure(){
+    const R=measure.result;
+    if(!R||!R.ok){toast("先完成一次测量再记录");return null;}
+    const v=R.values;
+    let np=null;
+    if(measure.mode==="dist"){
+      const [a,b]=measure.pts;
+      const len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+      const ang=Math.atan2(b[1]-a[1],b[0]-a[0])/D2R;
+      np=Object.assign(defaultPart("dim"),{style:"linear",cx:r4(a[0]),cy:r4(a[1]),
+        len:r4(len),ang:r4(ang),off:-8,text:"",_name:`测量 ${r4(len)}`});
+    } else if(measure.mode==="angle"){
+      const [a,vx,b]=measure.pts;
+      const a1=Math.atan2(a[1]-vx[1],a[0]-vx[0])/D2R;
+      const rr=Math.min(Math.hypot(a[0]-vx[0],a[1]-vx[1]),Math.hypot(b[0]-vx[0],b[1]-vx[1]))*0.35;
+      np=Object.assign(defaultPart("dim"),{style:"angle",cx:r4(vx[0]),cy:r4(vx[1]),
+        a1:r4(a1),a2:r4(a1+v.angle),ar:r4(Math.max(rr,1)),text:"",_name:`测量 ${v.angle}°`});
+    } else if(measure.mode==="radius"){
+      np=Object.assign(defaultPart("dim"),{style:"radius",cx:v.cx,cy:v.cy,r:v.r,dir:45,
+        text:"",_name:`测量 R${v.r}`});
+    } else {
+      const c=v.centroid;
+      np=Object.assign(defaultPart("geom"),{cx:c[0],cy:c[1],layer:"Dim",_name:`面积 ${v.area}`,
+        geom:[{kind:"text",p:[0,0],value:`A=${v.area} P=${v.perimeter}`,
+          height:r4(Math.max(3,Math.sqrt(Math.max(v.area,0))*0.06)),layer:"Dim"}]});
+    }
+    state.parts.push(np);setSel([np._id]);commit();render();
+    toast("已把测量结果记录为图纸标注");
+    return np;
+  }
+  if(measChk)measChk.addEventListener("change",()=>{
+    measReset(true);
+    if(measChk.checked)toast("测量已开启："+(MEAS_HINT[measure.mode]||""));
+    updateMeasureUI();draw();
+  });
+  if(measMode)measMode.addEventListener("change",()=>{
+    measure.mode=measMode.value;
+    measReset();
+  });
+  $("mpClear").addEventListener("click",()=>measReset());
+  $("mpOff").addEventListener("click",()=>{
+    if(measChk)measChk.checked=false;
+    measReset();
+  });
+  $("mpRecord").addEventListener("click",recordMeasure);
+  // 画布上的测量叠加层：青色虚线 + 拾取点标记 + 数值标签
+  function drawMeasureOverlay(ctx,tf){
+    const R=measure.result;
+    const segs=[];
+    if(R&&R.ok)segs.push(...R.lines);
+    const pts=measure.pts.slice();
+    if(measure.hover&&pts.length)pts.push(measure.hover);
+    if(pts.length>1)for(let i=0;i<pts.length-1;i++)segs.push([pts[i],pts[i+1]]);
+    ctx.save();
+    if(segs.length){
+      ctx.strokeStyle="#0d9488";ctx.lineWidth=1.6;ctx.setLineDash([7,4]);
+      ctx.beginPath();
+      for(const [a,b] of segs){const A=tf(a[0],a[1]),B=tf(b[0],b[1]);ctx.moveTo(A[0],A[1]);ctx.lineTo(B[0],B[1]);}
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    for(const p of measure.pts){
+      const S=tf(p[0],p[1]);
+      ctx.beginPath();ctx.arc(S[0],S[1],3.5,0,7);
+      ctx.fillStyle="#f59e0b";ctx.fill();
+      ctx.strokeStyle="#fff";ctx.lineWidth=1.4;ctx.stroke();
+    }
+    if(R&&R.ok&&R.text){
+      const T=tf(R.text.p[0],R.text.p[1]);
+      const label=String(R.text.v);
+      ctx.font="bold 12px sans-serif";
+      const w=ctx.measureText(label).width+12;
+      ctx.fillStyle="rgba(13,148,136,.94)";
+      ctx.fillRect(T[0]-w/2,T[1]-10,w,20);
+      ctx.fillStyle="#fff";ctx.textAlign="center";ctx.textBaseline="middle";
+      ctx.fillText(label,T[0],T[1]);
+      ctx.font="12px sans-serif";
+    }
+    ctx.restore();
+    ctx.setLineDash([]);ctx.lineWidth=1.4;
+  }
 
   // ---------- toast ----------
   let toastTimer=null;
@@ -3488,7 +4546,42 @@ const CadCore = (function(){
     toClient(mx,my){
       const r=cv.getBoundingClientRect(),[W,H]=canvasSize(),k=view2d.k>0?view2d.k:1;
       return {x:r.left+W/2+(mx-view2d.cx0)*k, y:r.top+H/2-(my-view2d.cy0)*k};
-    }
+    },
+    // ---- 第八轮（P2 交付包）新增钩子 ----
+    // DXF 导入 / 导出（往返一致性测试需要拿到 DXF 字符串本身，而不是走下载）
+    toDXF:()=>CadCore.toDXF(state),
+    toSVG:()=>CadCore.toSVG(state),
+    parseDXF:txt=>CadCore.parseDXF(txt),
+    dxfToGeomParts:(doc,opts)=>CadCore.dxfToGeomParts(doc,opts||{units:(state&&state.units)||"mm"}),
+    importDXF:(txt,name)=>importDXFText(txt,name||"test.dxf"),
+    dxfReportHTML:()=>($("dxfBody")?$("dxfBody").innerHTML:""),
+    // 打印：printSheets / printHTML 都是纯函数，便于断言分幅与比例
+    printSheets:opts=>CadCore.printSheets(state,opts),
+    printHTML:opts=>CadCore.printHTML(state,opts),
+    printOpts:()=>Object.assign({},printOpts),
+    setPrintOpts:o=>{Object.assign(printOpts,o||{});renderPrintForm();return updatePrintInfo();},
+    printInfoHTML:()=>($("printInfo")?$("printInfo").innerHTML:""),
+    PAPER:CadCore.PAPER,
+    // 测量：measureGeom 是纯函数；measureState 暴露 UI 状态
+    measureGeom:(mode,pts,prims,tol)=>CadCore.measureGeom(mode,pts,prims||lastPrims,tol),
+    MEAS_MODES:CadCore.MEAS_MODES,
+    measureState:()=>({mode:measure.mode,pts:measure.pts.map(p=>p.slice()),
+      ok:!!(measure.result&&measure.result.ok),result:measure.result,
+      hover:measure.hover?measure.hover.slice():null,on:measOn(),need:measNeed()}),
+    measureOn:measOn,
+    setMeasureOn:v=>{if(measChk)measChk.checked=!!v;measReset(true);updateMeasureUI();draw();},
+    setMeasureMode:m=>{measure.mode=m;if(measMode)measMode.value=m;measReset();},
+    measureClick:(mx,my)=>{const s=[r4(mx),r4(my)];measure.pts.push(s);
+      if(measure.pts.length>measNeed())measure.pts=[s];
+      measCompute();updateMeasureUI();draw();return measure.result;},
+    measureReset:()=>measReset(),
+    measurePanelVisible:()=>{const el=$("measurePanel");return !!el&&el.classList.contains("show");},
+    measurePanelText:()=>($("mpBody")?$("mpBody").textContent:""),
+    recordMeasure:()=>{const p=recordMeasure();return p?p._id:null;},
+    // 第 1 项：xform 的 arc 分支（圆角板旋转 / 爆炸时必须跟着走）
+    xformArcs:()=>lastPrims.filter(p=>p.kind==="arc").map(p=>[r4(p.center[0]),r4(p.center[1]),p.a1,p.a2]),
+    snapMeasurePoint:(mx,my)=>snapMeasurePoint([mx,my]),
+    isBomPart
   };
 })();
 </script>
