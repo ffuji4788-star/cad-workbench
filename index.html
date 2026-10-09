@@ -1167,14 +1167,14 @@ const CadCore = (function(){
     return tris.filter(t=>triArea2(t[0],t[1],t[2])>AREA_EPS);
   }
 
-  // ---------- 自动三视图：从三角面网格提取可见轮廓 ----------
+  // ---------- 自动三视图：从三角面网格提取可见 / 不可见轮廓 ----------
   // 消隐（HLR）的轻量替代：JS 生态没有成熟的 HLR 库（全 GitHub 搜下来只有个位数 star 的项目），
   // 而完整 HLR 需要精确的 B-Rep 拓扑。这里用「轮廓线 + 锐边」近似，效果对机械零件足够：
   //   一条边被两个三角面共享 ——
-  //     · 一面可见、一面背向 → 轮廓线（silhouette），必画
-  //     · 两面都可见且二面角够大 → 真实棱边，画
+  //     · 一面可见、一面背向 → 轮廓线（silhouette），实线
+  //     · 两面都可见且二面角够大 → 真实棱边，实线
   //     · 两面都可见且近似共面 → 端面三角化产生的内部对角线，不画
-  //     · 两面都背向 → 被自身遮挡，不画
+  //     · 两面都背向 → 位于物体背面，是不可见轮廓，虚线（GB 规定的画法）
   // 这样既能得到孔口 / 台阶 / 外轮廓，又不会画出端面上杂乱的对角线与桥接缝隙。
   const EDGE_COS = Math.cos(25*D2R);        // 二面角 > 25° 视为真实棱边
   function meshEdges(tris){
@@ -1197,20 +1197,96 @@ const CadCore = (function(){
     }
     return map;
   }
-  // 按正交基（R 右 / U 上 / V 指向观察者）投影，只保留可见轮廓边
+  // 按正交基（R 右 / U 上 / V 指向观察者）投影，返回 {vis, hid} 两组线段：
+  //   vis = 可见轮廓（实线，画在 View 层）｜hid = 不可见轮廓（虚线，画在 Hidden 层）
+  // 每条边由它相邻的两个三角面决定归属：
+  //     · 一面可见、一面背向 → 轮廓线（silhouette），可见
+  //     · 两面都可见且二面角够大 → 真实棱边，可见
+  //     · 两面都可见且近似共面 → 端面三角化产生的内部对角线，丢弃
+  //     · 两面都背向且二面角够大 → 位于物体背面的真实棱边，不可见轮廓，虚线
+  //     · 两面都背向且近似共面 → 同样是端面三角化的内部对角线与桥接缝隙，丢弃
+  // 背面那条「共面也要丢」的判据不能省：earClip 会在端面上切出大量对角三角，
+  // bridge 还会留下细缝，它们相邻两面的法向完全相同（二面角 0°）。
+  // 若把「两面都背向」照单全收，背面端面的整套三角剖分都会被画成虚线 ——
+  // 实测会得到满屏斜虚线，隐藏线数量是可见线的 1.9 倍。
   function projEdges(edges,R,U,V){
     const d=(p,q)=>p[0]*q[0]+p[1]*q[1]+p[2]*q[2];
-    const out=[];
+    const vis=[],hid=[];
     edges.forEach(e=>{
       const n0=e.n[0],n1=e.n.length>1?e.n[1]:null;
       const v0=d(n0,V)>1e-9, v1=n1?d(n1,V)>1e-9:v0;
-      let keep=false;
-      if(!n1)keep=v0;                                  // 开边界（闭合实体理论上不出现）
-      else if(v0!==v1)keep=true;                       // 轮廓线
-      else if(v0)keep=d(n0,n1)<EDGE_COS;               // 两面都可见：仅取真实棱边
-      if(!keep)return;
-      out.push([[d(e.a,R),d(e.a,U)],[d(e.b,R),d(e.b,U)]]);
+      let bucket=null;
+      if(!n1)bucket=v0?vis:hid;                        // 开边界（闭合实体理论上不出现）
+      else if(v0!==v1)bucket=vis;                      // 轮廓线
+      else if(v0)bucket=d(n0,n1)<EDGE_COS?vis:null;    // 两面都可见：仅取真实棱边
+      else bucket=d(n0,n1)<EDGE_COS?hid:null;          // 两面都背向：仅取真实棱边
+      if(!bucket)return;
+      const p=[d(e.a,R),d(e.a,U)], q=[d(e.b,R),d(e.b,U)];
+      // 平行于视线方向的棱边投影成一个点：画出来什么都看不见，
+      // 却会实打实地增加图元数（实测一块带孔板的 18 条隐藏线里有 8 条是这种点），
+      // 还会在 DXF 里生成零长 LINE。直接丢掉。
+      if(Math.abs(p[0]-q[0])<1e-6&&Math.abs(p[1]-q[1])<1e-6)return;
+      bucket.push([p,q]);
     });
+    return {vis:dedupeSegs(vis),hid:dedupeSegs(dropCoincident(vis,hid))};
+  }
+  // 与可见线重合的不可见线不再重复画。拉伸体的前后面轮廓在投影里逐点重合，
+  // 不扣掉就会在实线底下再描一遍虚线（视觉杂乱，DXF / SVG 里多出一倍图元）。
+  // 判据用「点落在线段上」而不是「端点完全相等」：同一块面的三角化会在
+  // 不同边上切出不同的分割点（桥接缝、earClip 的对角），端点相等太脆。
+  // 隐藏线段的两端与中点都落在某条可见线段上 → 整条被覆盖 → 丢弃。
+  // 不做通用的部分覆盖区间减法：目标是去掉前后面整段重合这种情形，
+  // 宁可少扣（多画一点）也不多扣（漏画本该有的虚线）。
+  const COV_EPS = 1e-3;
+  function dropCoincident(vis,hid){
+    if(!vis.length||!hid.length)return hid;
+    const GRID = 8;                       // 粗格索引，避免 O(隐藏×可见)
+    const bucket = new Map();
+    for(const s of vis){
+      const x0=Math.min(s[0][0],s[1][0]),x1=Math.max(s[0][0],s[1][0]);
+      const y0=Math.min(s[0][1],s[1][1]),y1=Math.max(s[0][1],s[1][1]);
+      for(let i=Math.floor(x0/GRID);i<=Math.floor(x1/GRID);i++)
+        for(let j=Math.floor(y0/GRID);j<=Math.floor(y1/GRID);j++){
+          const k=i+","+j; let a=bucket.get(k); if(!a)bucket.set(k,a=[]); a.push(s);
+        }
+    }
+    const onSeg=(p,s)=>{
+      const dx=s[1][0]-s[0][0], dy=s[1][1]-s[0][1], L=Math.hypot(dx,dy);
+      if(!(L>1e-9))return false;
+      const t=((p[0]-s[0][0])*dx+(p[1]-s[0][1])*dy)/(L*L);
+      if(t<-COV_EPS||t>1+COV_EPS)return false;
+      return Math.abs((p[0]-s[0][0])*dy-(p[1]-s[0][1])*dx)/L<=COV_EPS;
+    };
+    const covered=p=>{
+      // 必须查 3×3 邻域：线段按「包围盒覆盖的格子」入桶，而点的坐标可能与线段
+      // 只差 1e-7（浮点噪声），却正好跨在格子边界两侧 ——
+      // 例如线段在 u=−1e-7（floor(−1e-7/8) = −1，入 "−1,0" 桶），
+      // 点取 (0,0)（cell = "0,0"），只查本格就会漏判、漏掉这条重合的隐藏线。
+      // 容差 1e-3 远小于格宽 8，所以「相差 1 格」就是上限。
+      const i0=Math.floor(p[0]/GRID), j0=Math.floor(p[1]/GRID);
+      for(let di=-1;di<=1;di++)for(let dj=-1;dj<=1;dj++){
+        const list=bucket.get((i0+di)+","+(j0+dj));
+        if(!list)continue;
+        for(const s of list)if(onSeg(p,s))return true;
+      }
+      return false;
+    };
+    return hid.filter(s=>{
+      const mid=[(s[0][0]+s[1][0])/2,(s[0][1]+s[1][1])/2];
+      return !(covered(s[0])&&covered(s[1])&&covered(mid));
+    });
+  }
+  // 同一组内的完全重复线段也去掉：两条 3D 棱边可能投影到同一条线上
+  // （例如支架的内外两圈轮廓），都保留就会在 DXF 里出现两条一模一样的 LINE。
+  function dedupeSegs(segs){
+    const key=p=>Math.round(p[0]*1e4)+","+Math.round(p[1]*1e4);
+    const seen=new Set(), out=[];
+    for(const s of segs){
+      const a=key(s[0]), b=key(s[1]);
+      const k=a<b?a+"|"+b:b+"|"+a;
+      if(seen.has(k))continue;
+      seen.add(k); out.push(s);
+    }
     return out;
   }
   // 与 3D 预览同源的等轴测正交基
@@ -1245,24 +1321,28 @@ const CadCore = (function(){
     const dxL=(mxx-mny)+gap, dyT=(mnz+mny)-gap;
     Object.assign(_viewInfo,{mnx,mny,mnz,mxx,mxy,mxz,gap,dxL,dyT});
     const prims=[];
-    const push=(segs,dx,dy)=>segs.forEach(s=>prims.push({kind:"line",
-      p1:[r4(s[0][0]+dx),r4(s[0][1]+dy)],p2:[r4(s[1][0]+dx),r4(s[1][1]+dy)],layer:"View"}));
+    const push=(segs,dx,dy,layer)=>segs.forEach(s=>prims.push({kind:"line",
+      p1:[r4(s[0][0]+dx),r4(s[0][1]+dy)],p2:[r4(s[1][0]+dx),r4(s[1][1]+dy)],layer:layer||"View"}));
+    // 先推虚线再推实线：两者重合时实线画在上层，与 GB 画法一致。
+    const drawView=(R,U,V,dx,dy)=>{const g=projEdges(edges,R,U,V);push(g.hid,dx,dy,"Hidden");push(g.vis,dx,dy,"View");};
     const LBL=(txt,x,y,h)=>prims.push({kind:"text",p:[r4(x),r4(y)],value:txt,height:r4(h),layer:"View"});
     const lh=gap*0.42;
     if(wantViews){
       // 主视图：从 −Y 看，u=x / v=z
-      push(projEdges(edges,[1,0,0],[0,0,1],[0,-1,0]),0,0);
+      drawView([1,0,0],[0,0,1],[0,-1,0],0,0);
       LBL("主视图",(mnx+mxx)/2,mnz-gap*0.55,lh);
       // 左视图：从 −X 看，u=y / v=z；水平接到主视图右侧（长对正）
-      push(projEdges(edges,[0,1,0],[0,0,1],[-1,0,0]),dxL,0);
+      drawView([0,1,0],[0,0,1],[-1,0,0],dxL,0);
       LBL("左视图",dxL+(mny+mxy)/2,mnz-gap*0.55,lh);
       // 俯视图：从 +Z 看，u=x / v=−y；垂直接到主视图下方（高平齐）
-      push(projEdges(edges,[1,0,0],[0,-1,0],[0,0,1]),0,dyT);
+      drawView([1,0,0],[0,-1,0],[0,0,1],0,dyT);
       LBL("俯视图",(mnx+mxx)/2,dyT-mxy-gap*0.55,lh);
     }
     if(wantIso){
       const b=isoBasis(-135*D2R,30*D2R);
-      const segs=projEdges(edges,b.R,b.U,b.V);
+      // 等轴测是立体图，只画可见轮廓：叠上虚线会让立体图糊成一片，
+      // GB 对轴测图的习惯画法同样是不画不可见轮廓。
+      const segs=projEdges(edges,b.R,b.U,b.V).vis;
       let a0=1e9,b0=1e9,a1=-1e9,b1=-1e9;
       for(const s of segs)for(const p of s){
         if(p[0]<a0)a0=p[0]; if(p[0]>a1)a1=p[0];
@@ -1731,7 +1811,7 @@ const CadCore = (function(){
   }
 
   return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP,threeViews,meshEdges,projEdges,toGCode,dimGeom,gcodeSegs,chainSegs,autoDims,mirrorPrims,partToPrimitives,viewInfo:_viewInfo,ringSampler,ringBandAngles,
-    LINE_TYPES,LAYER_LTYPE,ltOf,ltPattern,dashOf,ltypeTableDXF};
+    LINE_TYPES,LAYER_LTYPE,ltOf,ltPattern,dashOf,ltypeTableDXF,dropCoincident,dedupeSegs};
 })();
 
 /* =========================================================================
