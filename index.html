@@ -2334,7 +2334,12 @@ ${body}
   // ---------- G-code（CNC 铣削 / 激光切割） ----------
   // 从 2D 图元按轮廓输出：圆 / 弧 → G2/G3（I/J 为起点到圆心的增量），直线 / 折线 → G1。
   // 统一 G21（毫米）G90（绝对）G17（XY 平面）；激光用 M3/M5 开关光，铣削用 M3/M5 开关主轴。
-  const GCODE_DEF={mode:"laser",safeZ:5,cutZ:-1,feed:300,plunge:100,power:800,arcs:true,layers:["Part","Holes"]};
+  const GCODE_DEF={mode:"laser",safeZ:5,cutZ:-1,feed:300,plunge:100,power:800,arcs:true,layers:["Part","Holes"],
+    // P3 制造深化
+    multiPass:false,stepdown:1,                 // 分层多刀路：每层切深
+    leadMode:"none",leadLen:3,leadR:2,          // 引入 / 引出：直线长度 / 圆弧半径
+    comp:"none",toolD:6,stock:0,                // 刀具半径补偿：左 G41 / 右 G42 + 刀具直径 + 精加工余量
+    optimize:false};                            // 加工顺序优化（最近邻，压空程）
 
   // 把图元拆成「基本段」（直线段 / 圆弧段）。
   // 圆角板的轮廓是「8 段直线 + 4 段圆弧」拼出来的，不拆开就没法作为闭环加工。
@@ -2401,54 +2406,307 @@ ${body}
     return pts;
   }
   const _g3=v=>{const s=(+v+0).toFixed(3);return s.replace(/\.?0+$/,"")||"0";};   // +0 顺带把 -0 归零
+
+  /* ===== P3 制造深化：段偏移（刀补）/ 引入引出 / 顺序优化 的几何内核 ===== */
+
+  // 段长（直线用两点距离；圆弧按半径 × 扫角）
+  function segLen(s){
+    if(s.t==="line")return Math.hypot(s.b[0]-s.a[0],s.b[1]-s.a[1]);
+    const r=Math.hypot(s.i,s.j);
+    let d=Math.atan2(s.b[1]-(s.a[1]+s.j),s.b[0]-(s.a[0]+s.i))-Math.atan2(-s.j,-s.i);
+    if(s.ccw){while(d<=0)d+=2*Math.PI;}else{while(d>=0)d-=2*Math.PI;}
+    return r*Math.abs(d);
+  }
+  // 段在起点 / 终点的单位切向（前进方向）
+  function segTanAt(s,atEnd){
+    if(s.t==="line"){
+      const dx=s.b[0]-s.a[0],dy=s.b[1]-s.a[1],L=Math.hypot(dx,dy);
+      return L>1e-12?[dx/L,dy/L]:[1,0];
+    }
+    const cx=s.a[0]+s.i,cy=s.a[1]+s.j;
+    const p=atEnd?s.b:s.a;
+    const r=Math.hypot(p[0]-cx,p[1]-cy)||1;
+    const ux=(p[0]-cx)/r,uy=(p[1]-cy)/r;
+    // 逆时针弧的切向是半径方向逆时针转 90°
+    return s.ccw?[-uy,ux]:[uy,-ux];
+  }
+  // 把一段沿「前进方向的左侧」平移 d（d<0 即右侧）
+  function offsetSeg(s,d){
+    if(s.t==="line"){
+      const dx=s.b[0]-s.a[0],dy=s.b[1]-s.a[1],L=Math.hypot(dx,dy);
+      if(!(L>1e-12))return null;
+      const nx=-dy/L,ny=dx/L;                       // 左法线
+      return {t:"line",a:[s.a[0]+nx*d,s.a[1]+ny*d],b:[s.b[0]+nx*d,s.b[1]+ny*d]};
+    }
+    const cx=s.a[0]+s.i,cy=s.a[1]+s.j,r=Math.hypot(s.i,s.j);
+    if(!(r>1e-12))return null;
+    // 逆时针弧的左法线指向圆心 → 半径变小；顺时针弧的左法线朝外 → 半径变大
+    const r2=s.ccw?r-d:r+d;
+    if(!(r2>1e-9))return null;                      // 补偿量超过半径：这段被偏没了
+    const a=[cx+(s.a[0]-cx)/r*r2,cy+(s.a[1]-cy)/r*r2];
+    const b=[cx+(s.b[0]-cx)/r*r2,cy+(s.b[1]-cy)/r*r2];
+    return {t:"arc",a,b,i:cx-a[0],j:cy-a[1],ccw:s.ccw};
+  }
+  // 直线（过 A 方向 u）× 直线（过 B 方向 v）
+  function lineLineX(A,u,B,v){
+    const den=u[0]*v[1]-u[1]*v[0];
+    if(Math.abs(den)<1e-12)return null;
+    const t=((B[0]-A[0])*v[1]-(B[1]-A[1])*v[0])/den;
+    return [A[0]+u[0]*t,A[1]+u[1]*t];
+  }
+  // 直线 × 圆：两个解里取离 hint 最近的那个
+  function lineCircleX(A,u,C,r,hint){
+    const fx=A[0]-C[0],fy=A[1]-C[1];
+    const a=u[0]*u[0]+u[1]*u[1];
+    if(!(a>1e-12))return null;
+    const bq=2*(fx*u[0]+fy*u[1]),cq=fx*fx+fy*fy-r*r;
+    const disc=bq*bq-4*a*cq;
+    if(disc<0)return null;
+    const sq=Math.sqrt(disc);
+    const p1=[A[0]+u[0]*(-bq+sq)/(2*a),A[1]+u[1]*(-bq+sq)/(2*a)];
+    const p2=[A[0]+u[0]*(-bq-sq)/(2*a),A[1]+u[1]*(-bq-sq)/(2*a)];
+    if(!hint)return p1;
+    return Math.hypot(p1[0]-hint[0],p1[1]-hint[1])<=Math.hypot(p2[0]-hint[0],p2[1]-hint[1])?p1:p2;
+  }
+  // 圆 × 圆：两个解里取离 hint 最近的那个
+  function circleCircleX(C1,r1,C2,r2,hint){
+    const dx=C2[0]-C1[0],dy=C2[1]-C1[1],d=Math.hypot(dx,dy);
+    if(!(d>1e-12)||d>r1+r2+1e-9||d<Math.abs(r1-r2)-1e-9)return null;
+    const a=(r1*r1-r2*r2+d*d)/(2*d);
+    const h2=r1*r1-a*a;
+    if(h2<0)return null;
+    const h=Math.sqrt(h2);
+    const mx=C1[0]+a*dx/d,my=C1[1]+a*dy/d;
+    const p1=[mx-h*dy/d,my+h*dx/d],p2=[mx+h*dy/d,my-h*dx/d];
+    if(!hint)return p1;
+    return Math.hypot(p1[0]-hint[0],p1[1]-hint[1])<=Math.hypot(p2[0]-hint[0],p2[1]-hint[1])?p1:p2;
+  }
+  // 相邻两段（已偏移）在接头处求交：把 P 的终点和 Q 的起点都挪到交点，
+  // 否则每两条段之间会留一个尖角缺口（内偏）或重叠（外偏）。
+  function joinAt(P,Q,hint){
+    const dir=s=>[s.b[0]-s.a[0],s.b[1]-s.a[1]];
+    const rad=s=>Math.hypot(s.a[0]-s.c[0],s.a[1]-s.c[1]);
+    if(P.t==="line"&&Q.t==="line")return lineLineX(P.a,dir(P),Q.a,dir(Q));
+    if(P.t==="line"&&Q.t==="arc")return lineCircleX(P.a,dir(P),Q.c,rad(Q),hint);
+    if(P.t==="arc"&&Q.t==="line")return lineCircleX(Q.a,dir(Q),P.c,rad(P),hint);
+    return circleCircleX(P.c,rad(P),Q.c,rad(Q),hint);
+  }
+  function joinSegs(segs,closed){
+    const n=segs.length;
+    if(n<2)return segs;
+    // 圆弧先把圆心单独存住：接头会改 a / b，I/J 必须最后按「圆心 − 起点」重算
+    const out=segs.map(s=>s.t==="arc"
+      ? {t:"arc",a:s.a.slice(),b:s.b.slice(),ccw:s.ccw,c:[s.a[0]+s.i,s.a[1]+s.j]}
+      : {t:"line",a:s.a.slice(),b:s.b.slice()});
+    const last=closed?n:n-1;
+    for(let i=0;i<last;i++){
+      const P=out[i],Q=out[(i+1)%n];
+      const X=joinAt(P,Q,P.b);
+      if(!X)continue;
+      P.b=X.slice();Q.a=X.slice();
+    }
+    return out.map(s=>s.t==="arc"
+      ? {t:"arc",a:s.a,b:s.b,i:s.c[0]-s.a[0],j:s.c[1]-s.a[1],ccw:s.ccw}
+      : s);
+  }
+  // 整条路径沿左侧偏移 d（d<0 为右侧）。任一段被偏没了就整体放弃，避免出残缺刀路。
+  function offsetPath(path,d){
+    const segs=[];
+    for(const s of path.segs){const q=offsetSeg(s,d);if(!q)return null;segs.push(q);}
+    const j=joinSegs(segs,path.closed);
+    return {start:j[0].a.slice(),segs:j,closed:path.closed};
+  }
+  // 闭合路径的有向面积（正=逆时针）。用来判断「内偏是否把轮廓偏塌了」。
+  function pathArea(p){
+    let A=0;
+    for(const s of p.segs){
+      const pts=s.t==="line"?[s.a,s.b]:[s.a].concat(arcPts(s.a,s.b,s.i,s.j,s.ccw));
+      for(let i=0;i<pts.length-1;i++)A+=pts[i][0]*pts[i+1][1]-pts[i+1][0]*pts[i][1];
+    }
+    return A/2;
+  }
+  // 反向走一条路径（开环换端起刀；圆弧的 I/J 要按新的起点重算）
+  function reversePath(p){
+    const segs=p.segs.slice().reverse().map(s=>{
+      if(s.t==="line")return {t:"line",a:s.b.slice(),b:s.a.slice()};
+      const cx=s.a[0]+s.i,cy=s.a[1]+s.j;
+      return {t:"arc",a:s.b.slice(),b:s.a.slice(),i:cx-s.b[0],j:cy-s.b[1],ccw:!s.ccw};
+    });
+    return {start:segs[0].a.slice(),segs,closed:p.closed};
+  }
+  // 闭环换起点：把段序循环移位到「离 target 最近的顶点」起刀，省一段空程。
+  // 闭环本身不变（段是环状的，移位后首尾依然相接）。
+  function rotateClosed(p,target){
+    if(!p.closed||p.segs.length<2)return p;
+    let bi=0,bd=1e18;
+    for(let i=0;i<p.segs.length;i++){
+      const d=Math.hypot(p.segs[i].a[0]-target[0],p.segs[i].a[1]-target[1]);
+      if(d<bd){bd=d;bi=i;}
+    }
+    if(!bi)return p;
+    const segs=p.segs.slice(bi).concat(p.segs.slice(0,bi));
+    return {start:segs[0].a.slice(),segs,closed:true};
+  }
+  // 空程（快速移动）总长
+  function rapidOf(paths,from){
+    let d=0,cur=from||[0,0];
+    for(const p of paths){
+      d+=Math.hypot(p.start[0]-cur[0],p.start[1]-cur[1]);
+      cur=p.segs[p.segs.length-1].b;
+    }
+    return d;
+  }
+  // 加工顺序优化：从原点出发贪心最近邻；闭环顺带把起点转到最近顶点，开环允许反向。
+  function orderPaths(paths){
+    const rest=paths.slice(),out=[];
+    let cur=[0,0];
+    while(rest.length){
+      let bi=0,bt=null,bd=1e18;
+      for(let i=0;i<rest.length;i++){
+        const p=rest[i];
+        const cands=p.closed?[rotateClosed(p,cur)]:[p,reversePath(p)];
+        for(const q of cands){
+          const d=Math.hypot(q.start[0]-cur[0],q.start[1]-cur[1]);
+          if(d<bd){bd=d;bi=i;bt=q;}
+        }
+      }
+      out.push(bt);
+      cur=bt.segs[bt.segs.length-1].b;
+      rest.splice(bi,1);
+    }
+    return out;
+  }
+  // 引入 / 引出：与轮廓相切、落在轮廓外侧。
+  // 直线 = 沿切向的反向延长；圆弧 = 半径 R 的 90° 相切弧（圆心在前进方向的右侧）。
+  function leadSeg(path,o,atEnd){
+    if(!o.leadMode||o.leadMode==="none")return null;
+    const segs=path.segs;
+    if(!segs.length)return null;
+    let t,c0;
+    if(!atEnd){t=segTanAt(segs[0],false);c0=path.start;}
+    else{const s=segs[segs.length-1];t=segTanAt(s,true);c0=s.b;}
+    if(o.leadMode==="line"){
+      const n=Math.max(0,+o.leadLen||0);
+      if(!(n>1e-9))return null;
+      return atEnd
+        ? {t:"line",a:c0.slice(),b:[c0[0]+t[0]*n,c0[1]+t[1]*n]}
+        : {t:"line",a:[c0[0]-t[0]*n,c0[1]-t[1]*n],b:c0.slice()};
+    }
+    const R=Math.max(0,+o.leadR||0);
+    if(!(R>1e-9))return null;
+    const m=[t[1],-t[0]];                            // 右法线 = 轮廓外侧
+    const C=[c0[0]+m[0]*R,c0[1]+m[1]*R];
+    if(!atEnd){
+      const P=[C[0]-t[0]*R,C[1]-t[1]*R];             // 切入点在起点的「后方偏外」
+      return {t:"arc",a:P,b:c0.slice(),i:C[0]-P[0],j:C[1]-P[1],ccw:false};
+    }
+    const Q=[C[0]+t[0]*R,C[1]+t[1]*R];               // 切出点在终点的「前方偏外」
+    return {t:"arc",a:c0.slice(),b:Q,i:C[0]-c0[0],j:C[1]-c0[1],ccw:false};
+  }
+  function leadFor(path,o){
+    const pre=leadSeg(path,o,false),post=leadSeg(path,o,true);
+    const lastB=path.segs[path.segs.length-1].b;
+    return {pre,post,
+      entry:pre?pre.a.slice():path.start.slice(),
+      exit:post?post.b.slice():lastB.slice()};
+  }
+
   function toGCode(state,opts){
     const o=Object.assign({},GCODE_DEF,opts||{});
     const prims=buildPrimitives(state);
-    const paths=chainSegs(gcodeSegs(prims,o.layers));
-    if(!paths.length)return {code:null,n:0,segs:0};
-    const F=_g3,XY=p=>`X${F(p[0])} Y${F(p[1])}`;
-    let nSeg=0,perim=0;
-    for(const p of paths)for(const s of p.segs){
-      nSeg++;
-      if(s.t==="line")perim+=Math.hypot(s.b[0]-s.a[0],s.b[1]-s.a[1]);
-      else perim+=Math.hypot(s.i,s.j)*Math.abs((()=>{
-        let d=Math.atan2(s.b[1]-(s.a[1]+s.j),s.b[0]-(s.a[0]+s.i))-Math.atan2(-s.j,-s.i);
-        if(s.ccw){while(d<=0)d+=2*Math.PI;}else{while(d>=0)d-=2*Math.PI;}return d;})());
+    let paths=chainSegs(gcodeSegs(prims,o.layers));
+    if(!paths.length)return {code:null,n:0,segs:0,passes:0,rapid:0,comp:0,compSkipped:0,lead:0,optimized:0,
+      pathList:[],leadList:[],mill:o.mode!=="laser",paths:[]};
+
+    // 1) 刀具半径补偿：直接算出偏移后的刀路（等价 G41/G42，但轨迹落在正确位置）。
+    //    只对闭环做 —— 开环轮廓「偏左还是偏右」没有唯一解。
+    const compD=(o.comp&&o.comp!=="none")?((+o.toolD||0)/2+(+o.stock||0)):0;
+    const sign=o.comp==="left"?1:(o.comp==="right"?-1:0);
+    let compOn=0,compSkip=0;
+    if(compD>0&&sign!==0){
+      paths=paths.map(p=>{
+        if(!p.closed){compSkip++;return p;}
+        const q=offsetPath(p,sign*compD);
+        // 偏塌了（有向面积反向）就退回原轮廓，宁可少补也不出翻面的刀路
+        if(!q||pathArea(q)*pathArea(p)<=0){compSkip++;return p;}
+        compOn++;return q;
+      });
     }
-    const laser=o.mode!=="laser";
-    const L=[];
-    L.push("; CAD 工作台 · G-code 输出");
-    L.push("; 模式 "+(laser?"CNC 铣削":"激光切割")+" · 加工图层 "+o.layers.join("/"));
-    L.push("; 轮廓 "+paths.length+" 条 · 段 "+nSeg+" · 周长约 "+F(perim)+" mm");
-    L.push("G21 ; 毫米");L.push("G90 ; 绝对坐标");L.push("G17 ; XY 平面");
-    L.push("G0 Z"+F(o.safeZ));
-    L.push("G0 X0 Y0");
-    paths.forEach((p,pi)=>{
-      const closed=p.closed;
-      L.push("");
-      L.push(`; --- 轮廓 ${pi+1}（${closed?"闭环":"开环"}，${p.segs.length} 段） ---`);
-      L.push("G0 "+XY(p.start));
-      if(laser) L.push("G1 Z"+F(o.cutZ)+" F"+F(o.plunge));
-      else L.push("M3 S"+F(o.power));
-      let first=true;
-      for(const s of p.segs){
-        if(s.t==="line") L.push("G1 "+XY(s.b)+" F"+F(o.feed));
-        else if(o.arcs){
-          L.push((s.ccw?"G3 ":"G2 ")+XY(s.b)+" I"+F(s.i)+" J"+F(s.j)+" F"+F(o.feed));
-        } else {
-          for(const q of arcPts(s.a,s.b,s.i,s.j,s.ccw))L.push("G1 "+XY(q)+" F"+F(o.feed));
-        }
-        first=false;
-      }
-      if(laser) L.push("G0 Z"+F(o.safeZ));
-      else L.push("M5");
-    });
-    L.push("");
-    L.push("G0 Z"+F(o.safeZ));
-    L.push("G0 X0 Y0");
-    L.push("M5 ; 关光 / 主轴停");
-    L.push("M30 ; 程序结束");
-    return {code:L.join("\n")+"\n",n:paths.length,segs:nSeg,perim:perim,closed:paths.filter(p=>p.closed).length};
+
+    // 2) 加工顺序优化
+    const rapidRaw=rapidOf(paths);
+    if(o.optimize)paths=orderPaths(paths);
+
+    // 3) 引入 / 引出
+    const leads=paths.map(p=>leadFor(p,o));
+    const leadN=leads.filter(L=>L.pre||L.post).length;
+
+    // 4) 分层多刀路：总深 |cutZ| / 每层切深 → 层数。激光模式每层 Z 不变（重复走刀）。
+    const total=Math.abs(+o.cutZ||0);
+    const step=Math.max(0.01,Math.abs(+o.stepdown||1));
+    const passes=(o.multiPass&&total>0)?Math.max(1,Math.ceil(total/step-1e-9)):1;
+
+    // 统计
+    let nSeg=0,perim=0,rapid=0,prev=[0,0];
+    for(const L of leads){
+      rapid+=Math.hypot(L.entry[0]-prev[0],L.entry[1]-prev[1]);
+      prev=L.exit;
+    }
+    for(const p of paths){nSeg+=p.segs.length;for(const s of p.segs)perim+=segLen(s);}
+
+    const mill=o.mode!=="laser";
+    const F=_g3,XY=p=>`X${F(p[0])} Y${F(p[1])}`;
+    const out=[];
+    out.push("; CAD 工作台 · G-code 输出");
+    out.push("; 模式 "+(mill?"CNC 铣削":"激光切割")+" · 加工图层 "+o.layers.join("/"));
+    out.push("; 轮廓 "+paths.length+" 条（闭环 "+paths.filter(p=>p.closed).length+"）· 段 "+nSeg+" · 轮廓长 "+F(perim)+" mm");
+    out.push("; 分层 "+passes+" 层"+(passes>1?"（每层切深 "+F(step)+"）":"")+" · 空程 "+F(rapid)+" mm"
+      +(mill?"":"（激光模式每层 Z 恒定，重复走刀）"));
+    if(compOn||compSkip)
+      out.push("; 刀具补偿 "+(o.comp==="left"?"左（等价 G41）":"右（等价 G42）")+" · 刀具 Ø"+F(+o.toolD||0)+" · 余量 "+F(+o.stock||0)
+        +" → 偏移 "+F(compD)+" mm · 已补 "+compOn+" 条"+(compSkip?("，跳过 "+compSkip+" 条（开环或偏塌）"):"")
+        +" ; 刀路已在软件侧偏移，不再下发 G41/G42，避免控制器二次补偿");
+    if(leadN)out.push("; 引入/引出 "+(o.leadMode==="line"?("直线 "+F(+o.leadLen||0)+" mm"):("圆弧 R"+F(+o.leadR||0)))+" · "+leadN+" 条轮廓");
+    if(o.optimize)out.push("; 加工顺序已按最近邻优化：空程 "+F(rapidRaw)+" → "+F(rapid)+" mm");
+    out.push("G21 ; 毫米");out.push("G90 ; 绝对坐标");out.push("G17 ; XY 平面");
+    out.push("G0 Z"+F(o.safeZ));
+    out.push("G0 X0 Y0");
+
+    const emit=(s)=>{
+      if(!s)return;
+      if(s.t==="line")out.push("G1 "+XY(s.b)+" F"+F(o.feed));
+      else if(o.arcs)out.push((s.ccw?"G3 ":"G2 ")+XY(s.b)+" I"+F(s.i)+" J"+F(s.j)+" F"+F(o.feed));
+      else for(const q of arcPts(s.a,s.b,s.i,s.j,s.ccw))out.push("G1 "+XY(q)+" F"+F(o.feed));
+    };
+    for(let k=0;k<passes;k++){
+      // 单层就直接切到总深；分层才按每层切深逐层下刀（末层封顶在总深，不会过切）
+      const z=mill?-(passes===1?total:Math.min(step*(k+1),total)):o.cutZ;
+      if(passes>1){out.push("");out.push(`; ===== 第 ${k+1}/${passes} 层 Z${F(z)} =====`);out.push("G0 X0 Y0");}
+      paths.forEach((p,pi)=>{
+        const L=leads[pi];
+        out.push("");
+        out.push(`; --- 轮廓 ${pi+1}（${p.closed?"闭环":"开环"}，${p.segs.length} 段） ---`);
+        out.push("G0 "+XY(L.entry));
+        if(mill)out.push("G1 Z"+F(z)+" F"+F(o.plunge));
+        else out.push("M3 S"+F(o.power));
+        emit(L.pre);
+        for(const s of p.segs)emit(s);
+        emit(L.post);
+        if(mill)out.push("G0 Z"+F(o.safeZ));
+        else out.push("M5");
+      });
+    }
+    out.push("");
+    out.push("G0 Z"+F(o.safeZ));
+    out.push("G0 X0 Y0");
+    out.push("M5 ; 关光 / 主轴停");
+    out.push("M30 ; 程序结束");
+    return {code:out.join("\n")+"\n",n:paths.length,segs:nSeg,perim,passes,
+      closed:paths.filter(p=>p.closed).length,rapid,rapidRaw,comp:compD,compOn,compSkipped:compSkip,
+      lead:leadN,optimized:o.optimize?1:0,
+      // 供画布「刀路预览」叠加层直接使用（刀补后的真实刀路 + 引入引出段）
+      pathList:paths,leadList:leads,mill,
+      paths:paths.map(p=>({start:p.start.slice(),closed:!!p.closed,n:p.segs.length}))};
   }
 
   // ---------- STEP advanced_brep（解析曲面：平面 / 圆柱 / 圆锥） ----------
@@ -2568,6 +2826,9 @@ ${body}
   }
 
   return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP,threeViews,meshEdges,projEdges,toGCode,dimGeom,gcodeSegs,chainSegs,autoDims,mirrorPrims,partToPrimitives,viewInfo:_viewInfo,ringSampler,ringBandAngles,
+    // P3 制造深化：刀补 / 引入引出 / 顺序优化 的几何内核
+    GCODE_DEF,segLen,segTanAt,offsetSeg,offsetPath,joinSegs,orderPaths,leadSeg,leadFor,
+    rapidOf,pathArea,reversePath,rotateClosed,arcPts,
     LINE_TYPES,LAYER_LTYPE,ltOf,ltPattern,dashOf,ltypeTableDXF,dropCoincident,dedupeSegs,
     // 第八轮（P2 交付包）新增
     parseDXF,dxfToGeomParts,dxfPairs,mapDXFLayer,scalePrim,movePrim,geomBBoxLocal,compactGeom,
@@ -3005,10 +3266,18 @@ ${body}
     if(state.titleBlock)seen.add("Frame");
     // 已隐藏的图层仍保留在列表里（划线），否则关掉后就再也点不回来
     const order=LAYER_ORDER.filter(k=>seen.has(k)||hid[k]);
-    legend.innerHTML=order.length?order.map(k=>{
+    let html=order.length?order.map(k=>{
       const lt=CadCore.LINE_TYPES[CadCore.ltOf(k)];
       return `<span data-layer="${k}" class="${hid[k]?"off":""}" title="点击${hid[k]?"显示":"隐藏"} ${k} 图层 · 线型：${lt.desc}">${swatch(k,cols[k]||"#888")}${k}</span>`;
     }).join(""):`<span style="color:var(--ink-2)">无图元</span>`;
+    // 刀路预览打开时，把刀路配色也并进图例（否则画布上多出来的线没人知道是什么）
+    if(gcodePreview.on){
+      html+=`<span style="display:flex;gap:12px;align-items:center;padding-left:12px;border-left:1px solid var(--line)">`
+        +`<span title="切削轮廓（刀补已生效）"><i style="background:#e11d48"></i>刀路</span>`
+        +`<span title="引入 / 引出段"><i style="background:#f59e0b"></i>引入引出</span>`
+        +`<span title="空程快速移动"><i style="background:#94a3b8"></i>空程</span></span>`;
+    }
+    legend.innerHTML=html;
     legend.querySelectorAll("[data-layer]").forEach(el=>{
       el.addEventListener("click",()=>{
         const k=el.dataset.layer;
@@ -3267,6 +3536,7 @@ ${body}
     }
     // 测量叠加层：画在最后，保证不被几何线盖住
     if(measOn()&&activeTab==="2d")drawMeasureOverlay(ctx,tf);
+    if(gcodePreview.on&&activeTab==="2d")drawToolpathOverlay(ctx,tf);
     updateLayerUI(COL,prims);
     statHint.textContent=`零件 ${state.parts.length} · 图元 ${prims.length}`;
   }
@@ -3768,9 +4038,17 @@ ${body}
 
   // ---------- G-code 输出面板（CNC 铣削 / 激光切割） ----------
   const GCODE_UI={mode:"laser",safeZ:5,cutZ:-1,feed:300,plunge:100,power:800,arcs:true,
+    multiPass:false,stepdown:1,
+    leadMode:"none",leadLen:3,leadR:2,
+    comp:"none",toolD:6,stock:0,
+    optimize:false,
     layers:{Part:true,Holes:true,Center:false,Dim:false,View:false,Text:false,Frame:false}};
   const gcodeOpts=()=>({mode:GCODE_UI.mode,safeZ:+GCODE_UI.safeZ,cutZ:+GCODE_UI.cutZ,
     feed:+GCODE_UI.feed,plunge:+GCODE_UI.plunge,power:+GCODE_UI.power,arcs:!!GCODE_UI.arcs,
+    multiPass:!!GCODE_UI.multiPass,stepdown:+GCODE_UI.stepdown,
+    leadMode:GCODE_UI.leadMode,leadLen:+GCODE_UI.leadLen,leadR:+GCODE_UI.leadR,
+    comp:GCODE_UI.comp,toolD:+GCODE_UI.toolD,stock:+GCODE_UI.stock,
+    optimize:!!GCODE_UI.optimize,
     layers:Object.keys(GCODE_UI.layers).filter(k=>GCODE_UI.layers[k])});
   let gcodeOut=null;
   function updateGcodePreview(){
@@ -3779,38 +4057,91 @@ ${body}
     const ta=$("gcodeCode");
     if(ta)ta.value=code||"; 所选图层没有可加工的图元";
     const st=$("gcodeStat");if(!st)return;
-    st.textContent=code
-      ? `轮廓 ${gcodeOut.n} 条（闭环 ${gcodeOut.closed}）· 段 ${gcodeOut.segs} · 周长约 ${gcodeOut.perim.toFixed(1)} mm`
-      : "所选图层没有可加工的图元";
+    if(!code){st.textContent="所选图层没有可加工的图元";return;}
+    const bits=[`轮廓 ${gcodeOut.n} 条（闭环 ${gcodeOut.closed}）`,`段 ${gcodeOut.segs}`,
+      `轮廓长 ${gcodeOut.perim.toFixed(1)} mm`,`分层 ${gcodeOut.passes} 层`,
+      `空程 ${gcodeOut.rapid.toFixed(1)} mm`];
+    if(gcodeOut.compOn)bits.push(`刀补偏移 ${gcodeOut.comp.toFixed(2)} mm（${gcodeOut.compOn} 条）`);
+    if(gcodeOut.compSkipped)bits.push(`未补 ${gcodeOut.compSkipped} 条`);
+    if(gcodeOut.lead)bits.push(`引入引出 ${gcodeOut.lead} 条`);
+    if(gcodeOut.optimized)bits.push(`顺序已优化（空程 ${gcodeOut.rapidRaw.toFixed(1)} → ${gcodeOut.rapid.toFixed(1)} mm）`);
+    st.textContent=bits.join(" · ");
   }
   function renderGcodeForm(){
     const LAY=["Part","Holes","Center","Dim","View","Text","Frame"];
+    const U=GCODE_UI;
     $("gcodeForm").innerHTML=`
       <div class="row"><label>模式</label><select id="gcMode">
-        <option value="laser"${GCODE_UI.mode==="laser"?" selected":""}>激光切割（M3/M5 开关光）</option>
-        <option value="mill"${GCODE_UI.mode==="mill"?" selected":""}>CNC 铣削（下刀 / 抬刀）</option>
+        <option value="laser"${U.mode==="laser"?" selected":""}>激光切割（M3/M5 开关光）</option>
+        <option value="mill"${U.mode==="mill"?" selected":""}>CNC 铣削（下刀 / 抬刀）</option>
       </select></div>
-      <div class="row"><label>安全高度 Z</label><input type="number" id="gcSafe" value="${GCODE_UI.safeZ}" step="0.5"></div>
-      <div class="row"><label>切割深度 Z</label><input type="number" id="gcCut" value="${GCODE_UI.cutZ}" step="0.5"></div>
-      <div class="row"><label>进给 F</label><input type="number" id="gcFeed" value="${GCODE_UI.feed}" step="10"></div>
-      <div class="row"><label>下刀 F</label><input type="number" id="gcPlunge" value="${GCODE_UI.plunge}" step="10"></div>
-      <div class="row"><label>功率 / 转速 S</label><input type="number" id="gcPower" value="${GCODE_UI.power}" step="10"></div>
+      <div class="row"><label>安全高度 Z</label><input type="number" id="gcSafe" value="${U.safeZ}" step="0.5"></div>
+      <div class="row"><label>切割深度 Z</label><input type="number" id="gcCut" value="${U.cutZ}" step="0.5"></div>
+      <div class="row"><label>进给 F</label><input type="number" id="gcFeed" value="${U.feed}" step="10"></div>
+      <div class="row"><label>下刀 F</label><input type="number" id="gcPlunge" value="${U.plunge}" step="10"></div>
+      <div class="row"><label>功率 / 转速 S</label><input type="number" id="gcPower" value="${U.power}" step="10"></div>
       <div class="row"><label>圆弧输出</label><select id="gcArcs">
-        <option value="1"${GCODE_UI.arcs?" selected":""}>G2 / G3 圆弧指令</option>
-        <option value="0"${!GCODE_UI.arcs?" selected":""}>离散为直线段</option>
+        <option value="1"${U.arcs?" selected":""}>G2 / G3 圆弧指令</option>
+        <option value="0"${!U.arcs?" selected":""}>离散为直线段</option>
       </select></div>
+      <div class="row"><label>分层多刀路</label><select id="gcMulti">
+        <option value="0"${!U.multiPass?" selected":""}>单层（一刀到 Z）</option>
+        <option value="1"${U.multiPass?" selected":""}>分层（按切深逐层下刀）</option>
+      </select></div>
+      <div class="row"><label>每层切深</label><input type="number" id="gcStep" value="${U.stepdown}" step="0.1" min="0.01"></div>
+      <div class="row"><label>引入 / 引出</label><select id="gcLead">
+        <option value="none"${U.leadMode==="none"?" selected":""}>无</option>
+        <option value="line"${U.leadMode==="line"?" selected":""}>直线（沿切向延长）</option>
+        <option value="arc"${U.leadMode==="arc"?" selected":""}>圆弧（与轮廓相切）</option>
+      </select></div>
+      <div class="row"><label>引入长度</label><input type="number" id="gcLeadLen" value="${U.leadLen}" step="0.5" min="0"></div>
+      <div class="row"><label>引入半径 R</label><input type="number" id="gcLeadR" value="${U.leadR}" step="0.5" min="0"></div>
+      <div class="row"><label>刀具补偿</label><select id="gcComp">
+        <option value="none"${U.comp==="none"?" selected":""}>无（按图纸轮廓走）</option>
+        <option value="left"${U.comp==="left"?" selected":""}>左补偿（等价 G41）</option>
+        <option value="right"${U.comp==="right"?" selected":""}>右补偿（等价 G42）</option>
+      </select></div>
+      <div class="row"><label>刀具直径</label><input type="number" id="gcToolD" value="${U.toolD}" step="0.5" min="0"></div>
+      <div class="row"><label>精加工余量</label><input type="number" id="gcStock" value="${U.stock}" step="0.05" min="0"></div>
+      <div class="row"><label>加工顺序</label><select id="gcOpt">
+        <option value="0"${!U.optimize?" selected":""}>按图层顺序</option>
+        <option value="1"${U.optimize?" selected":""}>最近邻优化（压空程）</option>
+      </select></div>
+      <div class="row"><label>画布刀路预览</label><select id="gcPrev">
+        <option value="0"${!gcodePreview.on?" selected":""}>关闭</option>
+        <option value="1"${gcodePreview.on?" selected":""}>显示（切削 + 引入引出 + 空程）</option>
+      </select></div>
+      <div class="row wide-row" style="align-items:flex-start"><label>预览内容</label>
+        <div class="checks" style="flex:1">
+          <label class="check"><input type="checkbox" id="gpLead"${gcodePreview.lead?" checked":""}> 引入 / 引出</label>
+          <label class="check"><input type="checkbox" id="gpRapid"${gcodePreview.rapid?" checked":""}> 空程</label>
+          <label class="check"><input type="checkbox" id="gpStart"${gcodePreview.start?" checked":""}> 起刀点</label>
+        </div>
+      </div>
       <div class="row wide-row" style="align-items:flex-start"><label>加工图层</label>
         <div class="checks" style="flex:1">${LAY.map(k=>
-          `<label class="check"><input type="checkbox" data-gcl="${k}"${GCODE_UI.layers[k]?" checked":""}> ${k}</label>`).join("")}</div>
+          `<label class="check"><input type="checkbox" data-gcl="${k}"${U.layers[k]?" checked":""}> ${k}</label>`).join("")}</div>
       </div>`;
-    const bindN=(id,key)=>{const el=$(id);if(el)el.addEventListener("input",()=>{GCODE_UI[key]=Number(el.value)||0;updateGcodePreview();});};
+    const bindN=(id,key)=>{const el=$(id);if(el)el.addEventListener("input",()=>{U[key]=Number(el.value)||0;updateGcodePreview();});};
     bindN("gcSafe","safeZ");bindN("gcCut","cutZ");
     bindN("gcFeed","feed");bindN("gcPlunge","plunge");bindN("gcPower","power");
-    $("gcMode").addEventListener("change",()=>{GCODE_UI.mode=$("gcMode").value;updateGcodePreview();});
-    $("gcArcs").addEventListener("change",()=>{GCODE_UI.arcs=$("gcArcs").value==="1";updateGcodePreview();});
+    bindN("gcStep","stepdown");bindN("gcLeadLen","leadLen");bindN("gcLeadR","leadR");
+    bindN("gcToolD","toolD");bindN("gcStock","stock");
+    const bindS=(id,key,fn)=>{const el=$(id);if(el)el.addEventListener("change",()=>{U[key]=fn(el.value);updateGcodePreview();});};
+    bindS("gcMode","mode",v=>v);
+    bindS("gcArcs","arcs",v=>v==="1");
+    bindS("gcMulti","multiPass",v=>v==="1");
+    bindS("gcLead","leadMode",v=>v);
+    bindS("gcComp","comp",v=>v);
+    bindS("gcOpt","optimize",v=>v==="1");
     $("gcodeForm").querySelectorAll("[data-gcl]").forEach(el=>{
-      el.addEventListener("change",()=>{GCODE_UI.layers[el.dataset.gcl]=el.checked;updateGcodePreview();});
+      el.addEventListener("change",()=>{U.layers[el.dataset.gcl]=el.checked;updateGcodePreview();});
     });
+    // 画布刀路预览：只影响叠加层，不改刀路本身，所以关掉对话框也保留
+    const bindP=(id,key)=>{const el=$(id);if(el)el.addEventListener("change",()=>{gcodePreview[key]=el.checked;draw();});};
+    bindP("gpLead","lead");bindP("gpRapid","rapid");bindP("gpStart","start");
+    const pv=$("gcPrev");
+    if(pv)pv.addEventListener("change",()=>{gcodePreview.on=pv.value==="1";updateGcodePreview();draw();});
     updateGcodePreview();
   }
   $("gcodeBtn").addEventListener("click",()=>{renderGcodeForm();$("gcodeMask").classList.add("show");});
@@ -4446,6 +4777,74 @@ ${body}
     ctx.setLineDash([]);ctx.lineWidth=1.4;
   }
 
+  // ---------- 刀路预览叠加层（P3）：把 G-code 真正要走的路画在图纸上 ----------
+  // 只读展示，不进 state / 撤销栈；刀路数据直接取 toGCode 的 pathList / leadList。
+  const gcodePreview={on:false,rapid:true,lead:true,start:true};
+  function gcodePreviewPaths(){
+    if(!gcodePreview.on)return null;
+    const r=CadCore.toGCode(state,gcodeOpts());
+    if(!r||!r.pathList||!r.pathList.length)return null;
+    return r;
+  }
+  // 把一段（直线 / 圆弧）采样成折线点列
+  function segPolyline(s){
+    if(s.t==="line")return [s.a,s.b];
+    return [s.a].concat(CadCore.arcPts(s.a,s.b,s.i,s.j,s.ccw));
+  }
+  function drawToolpathOverlay(ctx,tf){
+    const r=gcodePreviewPaths();
+    if(!r)return;
+    // 先画白色光晕再压彩色线：刀路红 #e11d48 与 Holes 图层红 #e5484d 同族，
+    // 没有光晕时刀补偏移后的两条红线贴在一起会分不清哪条是刀路。
+    const stroke=(polys,color,width,dash,halo)=>{
+      if(!polys.length)return;
+      ctx.save();
+      ctx.setLineDash(dash||[]);
+      ctx.beginPath();
+      for(const poly of polys){
+        if(poly.length<2)continue;
+        const A=tf(poly[0][0],poly[0][1]);ctx.moveTo(A[0],A[1]);
+        for(let i=1;i<poly.length;i++){const B=tf(poly[i][0],poly[i][1]);ctx.lineTo(B[0],B[1]);}
+      }
+      if(halo){
+        ctx.save();
+        ctx.globalAlpha=0.9;ctx.strokeStyle=halo;ctx.lineWidth=width+3.2;
+        ctx.lineJoin="round";ctx.lineCap="round";ctx.stroke();
+        ctx.restore();
+      }
+      ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();
+      ctx.restore();
+    };
+    const cut=[],lead=[],rapid=[];
+    r.pathList.forEach((p,pi)=>{
+      const L=r.leadList[pi];
+      // 空程：从上一条的收刀点快速移动到本条的进刀点
+      if(gcodePreview.rapid&&pi>0){
+        const prev=r.leadList[pi-1];
+        rapid.push([prev?prev.exit:r.pathList[pi-1].start, L?L.entry:p.start]);
+      }
+      for(const s of p.segs)cut.push(segPolyline(s));
+      if(gcodePreview.lead){
+        if(L&&L.pre)lead.push(segPolyline(L.pre));
+        if(L&&L.post)lead.push(segPolyline(L.post));
+      }
+    });
+    // 顺序：空程（虚线，最底层）→ 引入引出 → 切削轮廓（最醒目）
+    stroke(rapid,"#94a3b8",1.3,[6,5],null);
+    stroke(lead,"#f59e0b",2.2,[],"#ffffff");
+    stroke(cut,"#e11d48",2.2,[],"#ffffff");
+    if(gcodePreview.start){
+      for(const p of r.pathList){
+        const S=tf(p.start[0],p.start[1]);
+        ctx.save();
+        ctx.beginPath();ctx.arc(S[0],S[1],4.2,0,7);
+        ctx.fillStyle="#e11d48";ctx.fill();
+        ctx.strokeStyle="#fff";ctx.lineWidth=1.6;ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
   // ---------- toast ----------
   let toastTimer=null;
   function toast(msg){const t=$("toast");t.textContent=msg;t.classList.add("show");
@@ -4510,6 +4909,22 @@ ${body}
     view:()=>({view2d,view3d,scale:lastScale,tab:activeTab}),
     // 本轮新增功能的测试钩子
     toGCode:opts=>CadCore.toGCode(state,opts),
+    // P3 制造深化：几何内核单独暴露，便于纯函数级回归
+    gcodePaths:(o)=>CadCore.chainSegs(CadCore.gcodeSegs(CadCore.buildPrimitives(state),(o&&o.layers)||["Part","Holes"])),
+    gcodeOffset:(path,d)=>CadCore.offsetPath(path,d),
+    gcodeJoin:(segs,closed)=>CadCore.joinSegs(segs,closed),
+    gcodeOrder:(paths)=>CadCore.orderPaths(paths),
+    gcodeLead:(path,o)=>CadCore.leadFor(path,o||CadCore.GCODE_DEF),
+    gcodeRapid:(paths,from)=>CadCore.rapidOf(paths,from||[0,0]),
+    gcodeArea:(path)=>CadCore.pathArea(path),
+    gcodeReverse:(path)=>CadCore.reversePath(path),
+    gcodeDef:CadCore.GCODE_DEF,
+    gcodeUI:()=>Object.assign({},GCODE_UI),
+    // 画布刀路预览（只读叠加层）
+    gcodePreviewState:()=>({on:gcodePreview.on,rapid:gcodePreview.rapid,lead:gcodePreview.lead,start:gcodePreview.start}),
+    setGcodePreview:o=>{Object.assign(gcodePreview,o||{});draw();return gcodePreview.on;},
+    gcodePreviewData:()=>{const r=gcodePreviewPaths();return r?{n:r.pathList.length,lead:r.leadList.length,mill:r.mill}:null;},
+    legendText:()=>($("legend")?$("legend").textContent:""),
     threeViews:opts=>CadCore.threeViews(state,opts),
     viewLayout:()=>({...CadCore.viewInfo}),
     mesh:()=>tris3d(),
