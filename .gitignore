@@ -1,0 +1,6 @@
+# 本地备份快照（改动前的 index.html 副本，不入库；旧版本见 git 历史）
+*.bak-*
+index.html.bak*
+
+# 移植期草稿归档：2026-08 从 cad-drawer 技能移植时的临时脚本与样例文件，非交付物
+archive/
