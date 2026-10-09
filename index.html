@@ -353,6 +353,17 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <label class="switch" title="拖动零件时吸附到栅格（按住 Shift 临时关闭全部吸附）"><input type="checkbox" id="snapChk" checked><span>栅格</span></label>
       <label class="switch" title="对象捕捉：吸附到其他零件的端点 / 中点 / 圆心 / 象限点，优先于栅格"><input type="checkbox" id="osnapChk" checked><span>捕捉</span></label>
       <label class="switch" title="框选：拖空白处拉橡皮筋。从左往右 = 窗选（完全框住才选中）；从右往左 = 交叉选（碰到就选中）。打开后按住 Shift 拖空白仍可平移视图。多选也可用 Ctrl/⌘ + 点击零件逐个增删"><input type="checkbox" id="boxChk"><span>框选</span></label>
+      <label class="switch" title="正交：拖动零件时把位移锁到 X / Y 轴（哪个方向位移大就锁哪个）。快捷键 F8；拖动时按住 Shift 可临时关闭吸附"><input type="checkbox" id="orthoChk"><span>正交</span></label>
+      <select id="angleSnap" title="旋转角度吸附：表单里的「旋转 °」在失焦 / 回车时吸附到该步长的整数倍。「关」= 原样保留输入值"
+        style="padding:3px 6px;font-size:12px;border-radius:6px;border:1px solid var(--bd,#d0d5dd);background:var(--bg2,#fff)">
+        <option value="0">角度吸附关</option>
+        <option value="1">1°</option>
+        <option value="5">5°</option>
+        <option value="15" selected>15°</option>
+        <option value="30">30°</option>
+        <option value="45">45°</option>
+        <option value="90">90°</option>
+      </select>
       <label class="switch" title="测量：在图上依次点击拾取点，实时显示距离 / 角度 / 半径直径 / 面积周长。开启时对象捕捉依然生效；Shift+拖动可平移视图，Esc 清除本次测量"><input type="checkbox" id="measChk"><span>测量</span></label>
       <select id="measMode" title="测量模式" style="padding:3px 6px;font-size:12px;border-radius:6px;border:1px solid var(--bd,#d0d5dd);background:var(--bg2,#fff)">
         <option value="dist">距离</option>
@@ -524,7 +535,9 @@ const r4 = v => Math.round((+v||0)*1e4)/1e4;
 
 const CadCore = (function(){
   const D2R = Math.PI/180;
-  const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Dim:4,View:5,Text:6,Frame:7};
+  // Hatch（剖面线）是第十轮新增的第 9 个图层：DXF 色号 8 = 深灰，
+  // 剖面线在图上就该比轮廓线淡一档，否则密密麻麻的细线会盖过零件的可见轮廓。
+  const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Hatch:8,Dim:4,View:5,Text:6,Frame:7};
   const UNITS_MAP = {mm:4,cm:5,m:6,inch:1,in:1};
   // 以 mm 为基准的单位系数。CadCore 是独立 IIFE，拿不到 UI 层的同名表，
   // 而 DXF 导入的单位换算与打印比例都必须用它，所以在这里再声明一份。
@@ -544,8 +557,11 @@ const CadCore = (function(){
     PHANTOM:   {desc:"双点划线",dxf:"Phantom line",    pattern:[16,-3,1,-3,1,-3]},
     DOTTED:    {desc:"点线",    dxf:"Dotted line",     pattern:[1,-2]},
   };
-  // 图层 → 线型：可见轮廓与孔实线；中心线点划线；不可见轮廓虚线；标注 / 视图 / 文字 / 图框实线。
+  // 图层 → 线型：可见轮廓与孔实线；中心线点划线；不可见轮廓虚线；剖面线实线（细）；
+  // 标注 / 视图 / 文字 / 图框实线。
+  // 剖面线刻意不用虚线 —— 剖面线是「材料被切开的痕迹」，用虚线会和不可见轮廓混淆。
   const LAYER_LTYPE = {Part:"CONTINUOUS",Holes:"CONTINUOUS",Center:"CENTER",Hidden:"DASHED",
+                       Hatch:"CONTINUOUS",
                        Dim:"CONTINUOUS",View:"CONTINUOUS",Text:"CONTINUOUS",Frame:"CONTINUOUS"};
   const ltOf = l => LAYER_LTYPE[l] || "CONTINUOUS";
   const ltPattern = l => (LINE_TYPES[ltOf(l)] || LINE_TYPES.CONTINUOUS).pattern;
@@ -709,6 +725,18 @@ const CadCore = (function(){
         prims.push(q);
       });
     }
+    // 剖面线（G7）：轮廓全部生成完之后再算。
+    // 顺序很关键 —— 必须在 prims 里已经有完整轮廓时才取闭环，
+    // 而且要在把 hatch 图元自己推进 prims **之前** 取，否则会把自己也算成一个环。
+    // 这里用的是「本零件自己的图元」而不是全局图元：剖面线属于零件，
+    // 装配爆炸 / 旋转 / 镜像时应当跟着零件一起走（xform / mirrorPrims 都补了 hatch 分支）。
+    if(part.hatch&&HATCH_TYPES[t]){
+      const loops=hatchLoopsOf(prims);
+      if(loops.length)prims.push({kind:"hatch",loops,
+        angle:part.hatchAngle!==undefined?+part.hatchAngle:HATCH_DEF.angle,
+        spacing:part.hatchSpacing!==undefined?+part.hatchSpacing:HATCH_DEF.spacing,
+        layer:"Hatch"});
+    }
     return prims;
   }
   // geom 零件的局部包围盒（局部坐标），导入时用它算 cx,cy
@@ -812,6 +840,11 @@ const CadCore = (function(){
       // 之前漏了这一支 —— 圆角板的 4 段圆角弧在有旋转或装配爆炸时会留在原地不动，
       // 与已旋转的直边错开（2D 图上看到「直角 + 飘走的圆角」）。
       if(pr.kind==="arc")return {...pr,center:R(pr.center),a1:r4((+pr.a1||0)+rot),a2:r4((+pr.a2||0)+rot)};
+      // 剖面线：闭环顶点跟着转，线的方向角**同时**加上旋转角。
+      // 两者都转才等价于「整块剖面线刚性旋转」；只转顶点会让剖面线方向不变，
+      // 零件转了 30° 而剖面线还是 45°，看起来像两个零件拼在一起。
+      if(pr.kind==="hatch")return {...pr,loops:(pr.loops||[]).map(q=>q.map(R)),
+        angle:r4((+pr.angle||0)+rot)};
       if(pr.kind==="dim"){
         if(pr.style==="radius"||pr.style==="diameter")return {...pr,c:R(pr.c),a:(+pr.a||0)+rot};
         if(pr.style==="angle")return {...pr,v:R(pr.v),a1:(+pr.a1||0)+rot,a2:(+pr.a2||0)+rot};
@@ -866,6 +899,8 @@ const CadCore = (function(){
         if(pr.style==="angle")return {...pr,v:F(pr.v),a1:A(+pr.a1||0),a2:A(+pr.a2||0)};
         return {...pr,p1:F(pr.p1),p2:F(pr.p2),meas:F(pr.meas),angle:A(+pr.angle||0)};
       }
+      // 剖面线：闭环顶点按镜像翻转，方向角用与其它「有向几何」同一套角度镜像公式
+      if(pr.kind==="hatch")return {...pr,loops:(pr.loops||[]).map(q=>q.map(F)),angle:r4(A(+pr.angle||0))};
       return pr;
     });
   }
@@ -1525,6 +1560,16 @@ const CadCore = (function(){
       for(const pt of p.points)L.push(`10\n${pt[0]}\n20\n${pt[1]}`);}
     else if(p.kind==="text"){L.push("0\nTEXT\n8\n"+lay,`10\n${p.p[0]}\n20\n${p.p[1]}`,`40\n${p.height}\n1\n${p.value}`);}
     else if(p.kind==="dim"){return dimToDXF(p);}
+    // 剖面线：导出成一组 LINE，而不是 DXF 的 HATCH 实体。
+    // 理由：HATCH 的组码极多（91/92/72/73/93/75/76/77/78/47/98 …），计数写错一个就可能
+    // 让严格的 CAD 拒绝读入整份 DXF —— 为一个装饰性对象赔上整张图不划算。
+    // LINE 是 DXF 里最不可能被读错的东西，所有 CAD/CAM 都认，本工具自己的导入器
+    // 也能原样读回来（往返闭环，见 cad_verify11 的往返用例）。
+    // 几何上也没有损失：剖面线本来就是「一组平行线段」。
+    else if(p.kind==="hatch"){
+      const HL=hatchLines(p.loops,p.angle,p.spacing);
+      for(const [a,b] of HL)L.push("0\nLINE\n8\n"+lay,`10\n${a[0]}\n20\n${a[1]}`,`11\n${b[0]}\n21\n${b[1]}`);
+    }
     return L.join("\n")+"\n";
   }
   // 统一算出标注的可见几何（线段 + 文字），DXF / SVG / 画布 / 包围盒 / 命中测试五处共用，
@@ -1642,9 +1687,12 @@ const CadCore = (function(){
    */
   // DXF $INSUNITS → mm 系数（1=inch, 4=mm, 5=cm, 6=m）；0/未知按 mm 处理
   const INSUNITS_MM={1:25.4,2:304.8,4:1,5:10,6:1000,0:1};
-  // 图层名 / 线型 → 本工具的 8 个标准图层。DXF 图层名千奇百怪，
+  // 图层名 / 线型 → 本工具的标准图层。DXF 图层名千奇百怪，
   // 先按名字精确匹配（含中文习惯叫法），再按线型推断（DASHED 必是隐藏线）。
-  const LAYER_ALIAS={PART:"Part",HOLES:"Holes",CENTER:"Center",HIDDEN:"Hidden",
+  // HATCH 一项是第十轮补的：本工具把剖面线导出成 Hatch 图层上的 LINE，
+  // 不做这一条映射的话「导出再导入」会把剖面线降级成普通轮廓线（Part），
+  // 用户看到的往返结果和图上的不一致。
+  const LAYER_ALIAS={PART:"Part",HOLES:"Holes",CENTER:"Center",HIDDEN:"Hidden",HATCH:"Hatch",
                      DIM:"Dim",VIEW:"View",TEXT:"Text",FRAME:"Frame"};
   function mapDXFLayer(name,dxfLayers){
     const n=String(name==null?"":name).trim();
@@ -1663,6 +1711,9 @@ const CadCore = (function(){
     if(/VIEW|视图|投影/.test(n))return "View";
     if(/FRAME|BORDER|图框|边框/.test(n))return "Frame";
     if(/HOLE|孔/.test(n))return "Holes";
+    // 剖面线放在最后：HATCH 里含有 H 但 "HIDDEN" 也含 H，
+    // 若提到前面会先把 HIDDEN 图层抢走。前面几条都是更具体的匹配，先让它们过。
+    if(/HATCH|SECTION|剖面/.test(n))return "Hatch";
     return "Part";
   }
   // DXF 是「两行一组码」的文本格式：奇数行是组码，偶数行是值。
@@ -2063,6 +2114,14 @@ const CadCore = (function(){
         const fs=Math.max(g.text.h*k,opts.minTextMM||2.5);
         body+=`<text x="${f(t[0])}" y="${f(t[1])}" font-size="${f(fs,2)}" fill="${c}" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif">${escXML(disp(g.text.v))}</text>`;
       }
+      // 剖面线：打印时线宽同样取轮廓的 0.8 倍。注意线宽必须走 f(lw*…)，
+      // 它已经按打印比例 k 换算过，直接写死 0.9 会在 1:2 图上画成 1.8mm 粗。
+      else if(p.kind==="hatch"){
+        for(const [a,b] of hatchLines(p.loops,p.angle,p.spacing)){
+          const A=map(...a),B=map(...b);
+          body+=`<line x1="${f(A[0])}" y1="${f(A[1])}" x2="${f(B[0])}" y2="${f(B[1])}" stroke="${c}" stroke-width="${f(lw*0.8)}"/>`;
+        }
+      }
     }
     // 打印外框：画在图幅可打印区边界（可选）。这是「图纸」的边线，与标题栏无关。
     if(opts.frame!==false){
@@ -2252,6 +2311,11 @@ ${body}
         ...(p.type==="geom"?{cx:p.cx,cy:p.cy,layer:p.layer||"Part",geom:compactGeom(p.geom)}:{}),
         thick:p.thick, out2d:p.out2d!==false, out3d:p.out3d===true, autoDim:!!p.autoDim, rot:p.rot||0, qty:p.qty||1,
         mirror:p.mirror||"",
+        // 剖面线（G7）：开关 + 角度 + 间距。只对 HATCH_TYPES 里的类型有意义，
+        // 但一并写出便于「换个类型再换回来」时不丢设置。
+        hatch:!!p.hatch,
+        hatchAngle:p.hatchAngle!==undefined?+p.hatchAngle:CadCore.HATCH_DEF.angle,
+        hatchSpacing:p.hatchSpacing!==undefined?+p.hatchSpacing:CadCore.HATCH_DEF.spacing,
         mat:p.mat||"", _name:p._name
       }))
     };
@@ -2259,7 +2323,7 @@ ${body}
 
   // ---------- 体积 / 表面积 / SVG ----------
   // 注意必须含 Hidden：漏掉它会掉进 `||"#555"` 兜底，导出的虚线颜色和画布不一致。
-  const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#1f2329"};
+  const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Hatch:"#8a94a6",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#1f2329"};
   function geomBBox(prims){
     let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
     const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
@@ -2273,6 +2337,9 @@ ${body}
       else if(p.kind==="dim"){const g=dimGeom(p);
         for(const [a,b] of g.lines){acc(a[0],a[1]);acc(b[0],b[1]);}
         acc(g.text.p[0],g.text.p[1]);}
+      // 剖面线：包围盒只由它的闭环决定（剖面线本身严格在闭环内，不会外扩）。
+      // 漏掉这一支会让「只开剖面线、关掉轮廓」时图框 / 打印分幅按空图算，整张图跑偏。
+      else if(p.kind==="hatch"){(p.loops||[]).forEach(q=>q.forEach(pt=>acc(pt[0],pt[1])));}
     });
     if(minX>maxX){minX=0;maxX=1;minY=0;maxY=1;}
     return {minX,minY,maxX,maxY};
@@ -2327,6 +2394,13 @@ ${body}
           body+=`<line x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}" stroke="${c}" stroke-width="1"/>`;}
         const t=map(g.text.p[0],g.text.p[1]);
         body+=`<text x="${t[0]}" y="${t[1]}" font-size="${Math.max(9,g.text.h).toFixed(1)}" fill="${c}" text-anchor="middle" dominant-baseline="middle">${disp(g.text.v)}</text>`;}
+      // 剖面线：线宽 0.9（比轮廓的 1.4 细一档），与屏幕上「剖面线比轮廓淡」的观感一致
+      else if(p.kind==="hatch"){
+        for(const [a,b] of CadCore.hatchLines(p.loops,p.angle,p.spacing)){
+          const A=map(a[0],a[1]),B=map(b[0],b[1]);
+          body+=`<line x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}" stroke="${c}" stroke-width="0.9"/>`;
+        }
+      }
     });
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${W.toFixed(1)}" height="${H.toFixed(1)}" viewBox="0 0 ${W.toFixed(1)} ${H.toFixed(1)}">\n<rect x="0" y="0" width="${W.toFixed(1)}" height="${H.toFixed(1)}" fill="#ffffff"/>\n${body}\n</svg>\n`;
   }
@@ -2395,17 +2469,135 @@ ${body}
     return paths;
   }
   // 圆弧离散（arcs=false 时用；也用于估算周长）
-  function arcPts(s,e,i,j,ccw){
+  // maxDeg 是「单段最大圆心角」（度），默认 5°。剖面线需要更细的离散：
+  // 5° 折线在 R60 的圆上向内偏 0.057mm，剖面线会明显够不到圆轮廓，
+  // 用 1° 时偏差降到 0.0023mm，肉眼与打印都看不出来。
+  function arcPts(s,e,i,j,ccw,maxDeg){
     const cx=s[0]+i,cy=s[1]+j,r=Math.hypot(i,j);
     if(!(r>1e-9))return [e];
     const a0=Math.atan2(s[1]-cy,s[0]-cx);
     let d=Math.atan2(e[1]-cy,e[0]-cx)-a0;
     if(ccw){while(d<=0)d+=2*Math.PI;}else{while(d>=0)d-=2*Math.PI;}
-    const n=Math.max(2,Math.ceil(Math.abs(d)/(5*D2R))),pts=[];
+    const step=((+maxDeg>0)?+maxDeg:5)*D2R;
+    const n=Math.max(2,Math.ceil(Math.abs(d)/step)),pts=[];
     for(let k=1;k<=n;k++){const a=a0+d*k/n;pts.push([cx+r*Math.cos(a),cy+r*Math.sin(a)]);}
     return pts;
   }
   const _g3=v=>{const s=(+v+0).toFixed(3);return s.replace(/\.?0+$/,"")||"0";};   // +0 顺带把 -0 归零
+
+  /* ===== 第十轮 G7：剖面线（hatch）===== */
+  // 默认剖面参数。45° 是 GB/T 4457.5 里金属件剖面线最常用的方向；
+  // 间距 3mm 在 1:1 的 A4 上疏密适中（同一零件全图必须一致，这是标准要求）。
+  const HATCH_DEF = {angle:45, spacing:3};
+  // 可以出剖面线的零件类型。**刻意排除 bracket 与 bolt**：它们的 2D 轮廓是「两条互相
+  // 重叠 / 贴边的闭环」，串链器只能给出一条「来回走了两遍某条边」的闭合行走，
+  // 那两遍在奇偶裁剪里贡献一对重合交点、相互抵消，结果是**静默地少画一块**：
+  // 实测（角度 0~175° × 间距 1~15 共 396 组）
+  //   · 支架：396/396 组不达标，最大少画 7.75% 面积（15×15 的角区被整块吞掉）
+  //   · 螺栓：11/396 组不达标，最大少画 5.17% 面积
+  // 少画不像多画那样一眼能看出来，但图就是错的 —— 与其给一个「有时对」的开关，
+  // 不如不给。真要给支架加剖面线，得先做矩形并集（布尔运算），那是另一件事。
+  // cone 也不在内：它默认不出 2D。
+  const HATCH_TYPES = {plate:1,flange:1,gear:1,shaft:1,tube:1,nut:1,bearing:1,pin:1,geom:1};
+  // 在若干闭合轮廓内按给定角距生成一组平行线（奇偶规则裁剪）。
+  // loops 是「闭环多边形数组」：外轮廓 + 若干内环（孔 / 内腔）。
+  // 多环一起参与奇偶判定，于是环形件（带孔板、法兰内孔、管）会自动「孔不剖」——
+  // 这正是剖面线该有的行为，单个外轮廓做不到。
+  // angle 是线的方向角（度，模型坐标），spacing 是相邻线的法向间距（模型单位）。
+  function hatchLines(loops,angle,spacing){
+    // 容错：也接受「直接传单个闭环」（[[x,y],[x,y],…]）。
+    // 不做这一步的话，单环会被下面的「顶点数≥3」整条滤掉，静默返回空数组 ——
+    // 调用方只能看到「什么都没画出来」，很难定位。判据看第一层元素是不是点。
+    let arr=loops;
+    if(arr&&arr.length&&Array.isArray(arr[0])&&!Array.isArray(arr[0][0]))arr=[arr];
+    const poly=(arr||[]).filter(q=>q&&q.length>=3);
+    if(!poly.length)return [];
+    const sp=Math.abs(+spacing||0);
+    if(!(sp>1e-9))return [];
+    const a=(+angle||0)*D2R,ux=Math.cos(a),uy=Math.sin(a);
+    const nx=-uy,ny=ux;                       // 法向：沿它逐条推进
+    // 先把每个环投影到法向上，顺带得到总范围 —— 决定要生成多少条扫描线
+    let dmin=Infinity,dmax=-Infinity;
+    const ds=poly.map(q=>q.map(pt=>{
+      const d=pt[0]*nx+pt[1]*ny;
+      if(d<dmin)dmin=d; if(d>dmax)dmax=d;
+      return d;
+    }));
+    const out=[];
+    // 条数上限保护：间距极小 + 轮廓极大（例如 1000mm 的板配 0.05mm 间距）会生成
+    // 二十万条线，浏览器直接卡死。宁可少画也不卡死。
+    const MAX=4096;
+    const k0=Math.floor(dmin/sp),k1=Math.ceil(dmax/sp);
+    for(let k=k0;k<=k1&&out.length<MAX;k++){
+      const lev=k*sp;                         // 本条扫描线在法向上的位置
+      const ts=[];
+      for(let li=0;li<poly.length;li++){
+        const q=poly[li],d=ds[li],n=q.length;
+        for(let i=0;i<n;i++){
+          const j=(i+1)%n,da=d[i],db=d[j];
+          // 半开区间判穿越：顶点正好落在扫描线上时只算一次交点。
+          // 若用「严格两侧」判定，顶点处会算两次或零次，奇偶配对整体错位，
+          // 表现为「某几条剖面线整段画到轮廓外面」。
+          if((da<=lev)===(db<=lev))continue;
+          const m=(lev-da)/(db-da);
+          const px=q[i][0]+(q[j][0]-q[i][0])*m;
+          const py=q[i][1]+(q[j][1]-q[i][1])*m;
+          ts.push(px*ux+py*uy);               // 交点沿扫描线的位置参数
+        }
+      }
+      if(ts.length<2)continue;
+      ts.sort((x,y)=>x-y);
+      // 奇偶配对：第 0/1 个交点之间是「实心」，2/3 之间是「空心」，依此类推。
+      // 于是多环时孔洞天然被跳过，不需要做布尔运算。
+      for(let i=0;i+1<ts.length;i+=2){
+        const t0=ts[i],t1=ts[i+1];
+        if(t1-t0<1e-9)continue;
+        out.push([[lev*nx+t0*ux,lev*ny+t0*uy],[lev*nx+t1*ux,lev*ny+t1*uy]]);
+      }
+    }
+    return out;
+  }
+  // 从一组图元里取出「可用于剖面线的闭环」（只看 Part / Holes 两个图层）。
+  // 复用 G-code 的串链器：它已经把「4 条直边 + 4 段圆角弧」这类拼出来的轮廓接成了闭环，
+  // 再复用它就免费得到圆角板 / 圆 / 多边形的一致行为，不必另写一套端点匹配。
+  // 只取 Part / Holes：中心线、虚线、标注、视图线都不是「实心材料」的边界。
+  const HATCH_LAYERS=["Part","Holes"];
+  function hatchLoopsOf(prims){
+    const paths=chainSegs(gcodeSegs(prims||[],HATCH_LAYERS));
+    const loops=[];
+    for(const p of paths){
+      if(!p.closed)continue;
+      const pts=[p.start.slice()];
+      for(const s of p.segs){
+        if(s.t==="line")pts.push(s.b.slice());
+        else pts.push(...arcPts(s.a,s.b,s.i,s.j,s.ccw,1));   // 1° 细分离散，见 arcPts 注释
+      }
+      // 闭环的末点必然与首点重合，去掉它：留着会多一条零长边，
+      // 奇偶判定在顶点处多算一次穿越，整条剖面线会错位。
+      while(pts.length>1){
+        const a=pts[0],b=pts[pts.length-1];
+        if(Math.hypot(a[0]-b[0],a[1]-b[1])<1e-9)pts.pop();else break;
+      }
+      if(pts.length>=3)loops.push(pts);
+    }
+    return loops;
+  }
+
+  /* ===== 第十轮 G8：旋转角度吸附 ===== */
+  // 把任意角度吸到 step 的整数倍上（step<=0 表示不吸附）。
+  // 取「就近」而不是「向下取整」：用户敲 37° 时想要的是 30° 或 45°，
+  // 向下取整会让 89° 变成 75°，手感很怪。
+  function snapAngle(deg,step){
+    const s=Math.abs(+step||0);
+    const d0=+deg||0;
+    if(!(s>1e-9))return d0;
+    // 先归一到 [0,360)：-15° 与 345° 是同一个角度，吸附结果必须一致
+    let d=d0%360;if(d<0)d+=360;
+    const q=Math.round(d/s)*s;
+    // 吸到 360 时回落到 0，否则表单里会冒出「旋转 360°」这种别扭的值
+    const r=Math.abs(q-360)<1e-9?0:q;
+    return r4(r);
+  }
 
   /* ===== P3 制造深化：段偏移（刀补）/ 引入引出 / 顺序优化 的几何内核 ===== */
 
@@ -2832,7 +3024,9 @@ ${body}
     LINE_TYPES,LAYER_LTYPE,ltOf,ltPattern,dashOf,ltypeTableDXF,dropCoincident,dedupeSegs,
     // 第八轮（P2 交付包）新增
     parseDXF,dxfToGeomParts,dxfPairs,mapDXFLayer,scalePrim,movePrim,geomBBoxLocal,compactGeom,
-    PAPER,printSheets,printHTML,sheetSVG,MEAS_MODES,measureGeom,pickCircle,pickLoop,loopProps};
+    PAPER,printSheets,printHTML,sheetSVG,MEAS_MODES,measureGeom,pickCircle,pickLoop,loopProps,
+    // 第十轮（G7 剖面线 / G8 角度吸附）
+    HATCH_DEF,HATCH_TYPES,hatchLines,hatchLoopsOf,HATCH_LAYERS,snapAngle};
 })();
 
 /* =========================================================================
@@ -2923,7 +3117,11 @@ ${body}
   function selCount(){return selIds.length;}
 
   function defaultPart(type){
-    const base={_id:UID(),type,_name:TYPE_LABEL[type],out2d:true,out3d:false,autoDim:true,thick:12,rot:0,qty:1,mat:""};
+    // 剖面线（G7）默认关闭：它属于「出图时的表达方式」，不是零件本身的几何。
+    // 默认值仍写进 base，这样表单里取消勾选后 p.hatch=false 而不是 delete 掉键，
+    // 撤销 / 重做与 spec 往返都能稳定复现。
+    const base={_id:UID(),type,_name:TYPE_LABEL[type],out2d:true,out3d:false,autoDim:true,thick:12,rot:0,qty:1,mat:"",
+      hatch:false,hatchAngle:CadCore.HATCH_DEF.angle,hatchSpacing:CadCore.HATCH_DEF.spacing};
     if(type==="flange")return {...base,cx:0,cy:0,od:120,id:50,boltCircle:95,boltR:6,nBolts:6};
     if(type==="gear")return {...base,cx:0,cy:0,module:3,teeth:18,holeR:10};
     if(type==="plate")return {...base,x:-60,y:-40,w:120,h:80,filletR:0,holes:[{cx:-45,cy:-25,r:5},{cx:45,cy:-25,r:5}]};
@@ -2967,7 +3165,7 @@ ${body}
   const partList=$("partList"), partForm=$("partForm"), cv=$("cv"), wrap=$("canvasWrap"),
         legend=$("legend"), statHint=$("statHint"), viewHint=$("viewHint"),
         coordHint=$("coordHint"), undoBtn=$("undoBtn"), redoBtn=$("redoBtn"), snapChk=$("snapChk"),
-        boxChk=$("boxChk");
+        boxChk=$("boxChk"), orthoChk=$("orthoChk"), angleSnapSel=$("angleSnap");
   // HTML 转义：用户录入文本（如零件名）进 innerHTML 前必须转义，防 DOM XSS
   const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 
@@ -3102,10 +3300,32 @@ ${body}
         <label class="check"><input type="checkbox" data-k="out3d" ${p.out3d===true?"checked":""}> 出 3D</label>
         <label class="check"><input type="checkbox" data-k="autoDim" ${p.autoDim?"checked":""}> 自动标注</label>
       </div>`;
+    // 剖面线（G7）：只对「外轮廓是单一闭环」的类型显示。
+    // bracket / bolt 的轮廓是两条互相重叠的闭环，奇偶裁剪会把重叠区剖成双份交叉线，
+    // 所以 CadCore.HATCH_TYPES 里没有它们，这里自然也就不显示。
+    if(CadCore.HATCH_TYPES[p.type]){
+      rows+=`<div class="row"><label>剖面线</label>
+        <label class="check" style="flex:1;justify-content:flex-start">
+          <input type="checkbox" data-k="hatch" ${p.hatch?"checked":""}> 启用（孔 / 内腔自动不剖）</label></div>`;
+      if(p.hatch){
+        rows+=num("剖面角 °","hatchAngle",p.hatchAngle!==undefined?p.hatchAngle:CadCore.HATCH_DEF.angle)
+             +num("剖面间距","hatchSpacing",p.hatchSpacing!==undefined?p.hatchSpacing:CadCore.HATCH_DEF.spacing);
+      }
+    }
+    // 快速旋转（G8）：旋转本工具是「填数字」而不是「拖手柄」，
+    // 给一组 ±15 / ±90 / 归零 按钮，配合下面的角度吸附，转 90° 只要点一下。
+    const rotBtns=`<div class="row"><label>快速旋转</label>
+      <span style="display:flex;gap:6px;flex:1;flex-wrap:wrap">
+        <button type="button" class="btn sm" data-rot="-90" title="逆时针 90°">↺90°</button>
+        <button type="button" class="btn sm" data-rot="-15" title="逆时针 15°">↺15°</button>
+        <button type="button" class="btn sm" data-rot="15" title="顺时针 15°">↻15°</button>
+        <button type="button" class="btn sm" data-rot="90" title="顺时针 90°">↻90°</button>
+        <button type="button" class="btn sm" data-rot-set="0" title="旋转角归零">归零</button>
+      </span></div>`;
     const tail=isFlat
-      ? `${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}
+      ? `${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}${rotBtns}
          ${sel("镜像","mirror",p.mirror||"",[{v:"",t:"不镜像"},{v:"x",t:"左右翻转 X"},{v:"y",t:"上下翻转 Y"}])}`
-      : `${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}${num("数量","qty",p.qty||1)}
+      : `${rows}${num("旋转 °","rot",p.rot!==undefined?p.rot:0)}${rotBtns}${num("数量","qty",p.qty||1)}
          ${sel("镜像","mirror",p.mirror||"",[{v:"",t:"不镜像"},{v:"x",t:"左右翻转 X"},{v:"y",t:"上下翻转 Y"}])}
          ${sel("材料","mat",p.mat||"",MAT_OPTS)}`;
     partForm.innerHTML=`
@@ -3148,6 +3368,32 @@ ${body}
         draw();
         // 更新列表标签中的 2D/3D
         renderListTags();
+      });
+      // 旋转角吸附（G8）只在「提交」时生效 —— change 事件 = 失焦或回车。
+      // 不能挂在 input 上：用户敲「1」「5」两下，中间那一下的 1° 会被吸成 0°，
+      // 输入框里的数字自己跳走，根本没法把 15 打完。
+      if(inp.dataset.k==="rot"){
+        inp.addEventListener("change",()=>{
+          const step=angleSnapStep();
+          if(!step)return;
+          const raw=+inp.value||0, sn=CadCore.snapAngle(raw,step);
+          if(sn===raw)return;
+          p.rot=sn;inp.value=sn;
+          commitDebounced();draw();renderListTags();
+          toast(`旋转角吸附到 ${sn}°（步长 ${step}°，可在预览栏调整）`);
+        });
+      }
+    });
+    // 快速旋转按钮：相对增量，或 data-rot-set 的绝对值
+    partForm.querySelectorAll("[data-rot],[data-rot-set]").forEach(b=>{
+      b.addEventListener("click",()=>{
+        if(b.dataset.rotSet!==undefined)p.rot=r4(+b.dataset.rotSet||0);
+        else p.rot=r4((+p.rot||0)+(+b.dataset.rot||0));
+        // 只回写输入框、不重建表单：重建会丢掉输入框的焦点与滚动位置
+        const ri=partForm.querySelector('[data-k="rot"]');
+        if(ri)ri.value=p.rot;
+        commit();draw();renderListTags();
+        toast(`旋转角 = ${p.rot}°`);
       });
     });
     // 孔阵列生成器
@@ -3241,8 +3487,9 @@ ${body}
   }
 
   // 图例即图层开关：点击隐藏 / 显示该图层（Part / Holes / Center / Dim / Frame …）
-  const LAYER_ORDER=["Part","Holes","Center","Hidden","Dim","View","Text","Frame"];
-  const LAYER_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#5b6472"};
+  // Hatch 排在 Hidden 之后：剖面线在图纸上是「填充」，图例里紧跟在不可见轮廓后面最顺。
+  const LAYER_ORDER=["Part","Holes","Center","Hidden","Hatch","Dim","View","Text","Frame"];
+  const LAYER_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Hatch:"#8a94a6",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#5b6472"};
   // 图例色块按线型画：实线 = 实心块，虚线 / 点划线 = 用 repeating-linear-gradient
   // 复刻同一个划空比例。不做这一步的话，Hidden 与 Part 的图例长得一模一样，
   // 用户看不出「这两个图层线型不同」。
@@ -3437,6 +3684,9 @@ ${body}
         for(const [a,b] of g.lines){acc(a[0],a[1]);acc(b[0],b[1]);}
         acc(g.text.p[0],g.text.p[1]);
       }
+      // 剖面线：包围盒由它的闭环决定（与 geomBBox 保持同一套判据，
+      // 否则「适应窗口」和「打印分幅」会按两个不同的范围算，画面与纸面对不上）
+      else if(p.kind==="hatch"){(p.loops||[]).forEach(q=>q.forEach(pt=>acc(pt[0],pt[1])));}
     });
     const pad=20,bw=Math.max(maxX-minX,1),bh=Math.max(maxY-minY,1);
     if(view2d.auto){
@@ -3447,8 +3697,8 @@ ${body}
     lastScale=scale;
     const tf=(x,y)=>[W/2+(x-view2d.cx0)*scale,H/2-(y-view2d.cy0)*scale];
     const dark=document.body.classList.contains("theme-dark");
-    const COL=dark?{Part:"#e6e8eb",Holes:"#ff6b6e",Center:"#ffd43b",Hidden:"#69db7c",Dim:"#2dd4bf",View:"#60a5fa",Text:"#e879f9",Frame:"#c7ccd4"}:
-                   {Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#5b6472"};
+    const COL=dark?{Part:"#e6e8eb",Holes:"#ff6b6e",Center:"#ffd43b",Hidden:"#69db7c",Hatch:"#9aa3b2",Dim:"#2dd4bf",View:"#60a5fa",Text:"#e879f9",Frame:"#c7ccd4"}:
+                   {Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Hatch:"#8a94a6",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#5b6472"};
     const colOf=l=>COL[l]||"#555";
     // 选中高亮色：浅色主题用橙（在灰黑图线上最跳），深色主题用亮橙黄。
     // 刻意不用蓝色 —— Part 图层之外的 View/中心线本身就偏蓝/黄，容易看混。
@@ -3493,6 +3743,18 @@ ${body}
         ctx.fillText(disp(g.text.v),0,0);
         ctx.restore();
         ctx.lineWidth=1.4;
+      }
+      // 剖面线：一帧内现算平行线并一次性 stroke。
+      // 线宽 1 而不是 1.4：剖面线必须比轮廓淡一档，否则密集细线会把轮廓吃掉。
+      else if(p.kind==="hatch"){
+        const HL=CadCore.hatchLines(p.loops,p.angle,p.spacing);
+        if(HL.length){
+          ctx.lineWidth=sel?2.2:1;
+          ctx.beginPath();
+          for(const [a,b] of HL){const A=tf(...a),B=tf(...b);ctx.moveTo(A[0],A[1]);ctx.lineTo(B[0],B[1]);}
+          ctx.stroke();
+          ctx.lineWidth=1.4;
+        }
       }
     };
     prims.forEach(p=>drawPrim(p,false));
@@ -3824,6 +4086,14 @@ ${body}
       if(inField)e.target.blur();
       return;
     }
+    // F8 = 正交开关（与 AutoCAD 同键）。放在「弹窗 / 输入框」守卫之前：
+    // 它是纯视图级开关，不碰数据，在输入框里按 F8 也应该照常切换。
+    if(e.key==="F8"){
+      e.preventDefault();
+      setOrtho(!orthoOn());
+      toast(orthoOn()?"正交已开启（拖动锁定 X / Y 轴）":"正交已关闭");
+      return;
+    }
     // 弹窗打开时，屏蔽撤销/复制/删除等全局快捷键，避免误操作底层数据
     if(modalOpen||inField)return;
     const k=(e.key||"").toLowerCase();
@@ -3882,6 +4152,19 @@ ${body}
   });
   const osnapChk=$("osnapChk");
   const osnapOn=()=>!(osnapChk&&!osnapChk.checked);
+  // ---------- G8：正交 与 旋转角度吸附 ----------
+  // 正交（F8，与 AutoCAD 同键）：拖动零件时把位移锁到占优的那个轴上。
+  // 为什么锁「占优轴」而不是「先到先得」：鼠标斜着拖时用户心里想的是一个方向，
+  // 取位移大的那个轴最符合直觉，而且在两个方向位移接近时会自然地在 X / Y 之间切换。
+  const orthoOn=()=>!!(orthoChk&&orthoChk.checked);
+  function orthoLock(dx,dy){
+    if(!orthoOn())return [dx,dy];
+    return Math.abs(dx)>=Math.abs(dy)?[dx,0]:[0,dy];
+  }
+  const setOrtho=v=>{if(orthoChk)orthoChk.checked=!!v;};
+  // 旋转角度吸附步长（度）：0 = 不吸附
+  const angleSnapStep=()=>{const v=angleSnapSel?+angleSnapSel.value:0;return isFinite(v)&&v>0?v:0;};
+  const setAngleSnap=v=>{if(angleSnapSel)angleSnapSel.value=String(+v||0);};
   $("themeBtn").addEventListener("click",()=>{
     const dark=document.body.classList.toggle("theme-dark");
     localStorage.setItem("cad-theme",dark?"dark":"light");
@@ -4394,6 +4677,13 @@ ${body}
       let nx=r4(o0[0]+(mx-move.from[0]));
       let ny=r4(o0[1]+(my-move.from[1]));
       move.snapPt=null;
+      // 正交（G8）先锁一次：把位移压到单轴上，后面的对象捕捉 / 栅格就只在
+      // 这个轴上找候选，不会把零件又拉回斜向。按住 Shift（= 临时关吸附）时同样关正交，
+      // 否则「Shift 临时自由拖动」这个既有约定会被正交悄悄破坏。
+      if(orthoOn()&&!e.shiftKey){
+        const [ax,ay]=orthoLock(nx-o0[0],ny-o0[1]);
+        nx=r4(o0[0]+ax);ny=r4(o0[1]+ay);
+      }
       if(snapOn()&&!e.shiftKey){
         // 对象捕捉优先于栅格：先把被拖零件的特征点对齐到其他零件的特征点，
         // 没命中候选时才回落到栅格吸附。用包围盒粗筛，省掉大部分 hypot。
@@ -4416,6 +4706,14 @@ ${body}
           const step=gridStep(view2d.k>0?view2d.k:1);
           nx=r4(snapTo(nx,step));ny=r4(snapTo(ny,step));
         }
+      }
+      // 正交再锁一次：对象捕捉为了对齐特征点会把「被锁住的那个轴」也拉走
+      // （例如正交锁了 X，捕捉却把 Y 吸到了某个孔心），不补这一下正交会时灵时不灵。
+      // 补锁之后捕捉标记已经不再对应当前位置，一并清掉，避免画面上标着一个错的点。
+      if(orthoOn()&&!e.shiftKey){
+        const [ax,ay]=orthoLock(nx-o0[0],ny-o0[1]);
+        if(r4(o0[0]+ax)!==nx||r4(o0[1]+ay)!==ny)move.snapPt=null;
+        nx=r4(o0[0]+ax);ny=r4(o0[1]+ay);
       }
       // 整组刚性平移：以主拖件的吸附结果为增量，其余零件按同一 Δ 跟随。
       // 若让每个零件各自吸附，多选拖动会因为各自就近对齐而「散架」。
@@ -4996,7 +5294,47 @@ ${body}
     // 第 1 项：xform 的 arc 分支（圆角板旋转 / 爆炸时必须跟着走）
     xformArcs:()=>lastPrims.filter(p=>p.kind==="arc").map(p=>[r4(p.center[0]),r4(p.center[1]),p.a1,p.a2]),
     snapMeasurePoint:(mx,my)=>snapMeasurePoint([mx,my]),
-    isBomPart
+    isBomPart,
+    // ---- 第十轮（G7 剖面线 / G8 角度吸附·正交）新增钩子 ----
+    HATCH_DEF:CadCore.HATCH_DEF,
+    HATCH_TYPES:CadCore.HATCH_TYPES,
+    // hatchLines 是纯函数：直接喂闭环多边形即可断言裁剪结果
+    hatchLines:(loops,angle,spacing)=>CadCore.hatchLines(loops,angle,spacing),
+    // 从图元里提取可用于剖面线的闭环（复用 G-code 的串链器）
+    hatchLoopsOf:prims=>CadCore.hatchLoopsOf(prims||lastPrims),
+    // 指定零件的剖面线闭环：验证「圆角板 = 8 直线 + 4 弧」「带孔板 = 外框 + 2 孔」这类结构
+    partHatchLoops:i=>CadCore.hatchLoopsOf(CadCore.partToPrimitives(state.parts[i||0])),
+    // 当前画布上已生成的 hatch 图元摘要
+    hatchPrims:()=>lastPrims.filter(p=>p.kind==="hatch")
+      .map(p=>({angle:p.angle,spacing:p.spacing,loops:p.loops.length,layer:p.layer,
+                pts:p.loops.reduce((s,q)=>s+q.length,0)})),
+    // 剖面线在四路输出里的条数：画布 / SVG / DXF(LINE) / 打印
+    hatchCounts:()=>{
+      const hl=CadCore.hatchLines;
+      const prims=lastPrims.filter(p=>p.kind==="hatch");
+      const n=prims.reduce((s,p)=>s+hl(p.loops,p.angle,p.spacing).length,0);
+      const dxf=(CadCore.toDXF(state).match(/^LINE$/gm)||[]).length;
+      const svg=(CadCore.toSVG(state).match(/<line /g)||[]).length;
+      return {canvas:n,dxf,svg};
+    },
+    hatchLayers:()=>{const s=new Set();lastPrims.forEach(p=>{if(p.layer)s.add(p.layer);});return [...s];},
+    setPartHatch:(i,on,extra)=>{
+      const p=state.parts[i||0];if(!p)return null;
+      p.hatch=!!on;if(extra)Object.assign(p,extra);
+      render();draw();return {hatch:p.hatch,angle:p.hatchAngle,spacing:p.hatchSpacing};
+    },
+    // G8：角度吸附与正交
+    snapAngle:(d,step)=>CadCore.snapAngle(d,step===undefined?angleSnapStep():step),
+    angleSnap:angleSnapStep,
+    setAngleSnap,
+    orthoOn,
+    setOrtho,
+    orthoLock:(dx,dy)=>orthoLock(dx,dy),
+    // 表单里的快速旋转按钮（验证 ±15 / ±90 / 归零）
+    rotButtons:()=>Array.from(partForm.querySelectorAll("[data-rot],[data-rot-set]"))
+      .map(b=>({rel:b.dataset.rot,set:b.dataset.rotSet})),
+    clickRot:sel=>{const b=partForm.querySelector(sel);if(!b)return null;b.click();return primarySel()?primarySel().rot:null;},
+    legendLayers:()=>Array.from(legend.querySelectorAll("[data-layer]")).map(e=>e.dataset.layer)
   };
 })();
 </script>
