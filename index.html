@@ -237,6 +237,12 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 .lib-size{font:inherit;font-size:12px;padding:5px 8px;border:1px solid var(--line);border-radius:var(--r-sm);
   background:var(--panel-2);color:var(--ink);min-width:110px}
 .lib-size:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+/* 「我的零件」（第十四轮 P3）：与 GB 标准件库同一套行样式，只多一个分区标题与空态提示 */
+.lib-mine-head{background:var(--panel);border-radius:var(--radius);padding:10px;border-bottom:1px solid var(--line-2)}
+.lib-hint{font-weight:400;color:var(--ink-2)}
+.lib-empty{padding:12px 2px;font-size:12px;color:var(--ink-2);line-height:1.6;border-bottom:1px solid var(--line-2)}
+.lib-mine-sep{margin:14px 0 2px;font-size:11px;font-weight:600;letter-spacing:.06em;
+  color:var(--ink-2);text-transform:uppercase}
 
 /* ===================== 图层开关 / 孔阵列 ===================== */
 .legend [data-layer]{cursor:pointer;user-select:none}
@@ -318,8 +324,8 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <option value="inch">inch</option>
     </select>
   </div>
-  <label class="switch"><input type="checkbox" id="titleBlock"><span>标题栏</span></label>
-  <button class="btn sm" id="tbBtn" title="编辑标题栏内容（图号 / 材料 / 比例 / 设计）">✎ 栏内容</button>
+  <label class="switch" title="画图框 + 标题栏；明细栏与件号球标都挂在这张图框上"><input type="checkbox" id="titleBlock"><span>图框</span></label>
+  <button class="btn sm" id="tbBtn" title="图框 / 标题栏 / 明细栏 / 件号球标">✎ 图框栏</button>
   <button class="btn sm" id="themeBtn" title="切换浅色/暗色">🌙 暗色</button>
 </header>
 
@@ -433,6 +439,8 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
     <div class="export-bar">
       <span class="export-label">导出</span>
       <button class="btn primary" id="dxfBtn">⬇ DXF</button>
+      <label class="switch" title="导出 DXF 原生 DIMENSION 实体（+ 匿名块 + DIMSTYLE 三件套），在别的 CAD 里标注可编辑、可驱动。关闭时导出 LINE+TEXT 视觉几何"><input type="checkbox" id="dxfDimEnt"><span>标注实体</span></label>
+      <label class="switch" title="导出 DXF 原生 HATCH 实体（ANSI31 图案 + 折线边界），单个可再编辑对象。关闭时导出 Hatch 图层上的一组 LINE（往返口径更稳）"><input type="checkbox" id="dxfHatchEnt"><span>剖面实体</span></label>
       <button class="btn" id="stlBtn">⬇ STL</button>
       <button class="btn" id="stepBtn">⬇ STEP</button>
       <select id="stepMode" title="STEP 类型" style="padding:3px 6px;font-size:12px;border-radius:6px;border:1px solid var(--bd,#d0d5dd);background:var(--bg2,#fff)">
@@ -446,7 +454,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <button class="btn" id="bomBtn">📋 BOM</button>
       <button class="btn" id="copyBtn">复制 JSON</button>
       <span class="spacer"></span>
-      <button class="btn" id="dxfImportBtn" title="导入 DXF（LINE/CIRCLE/ARC/POLYLINE/TEXT/ELLIPSE/INSERT）">导入 DXF</button>
+      <button class="btn" id="dxfImportBtn" title="导入 DXF（LINE/CIRCLE/ARC/POLYLINE/TEXT/MTEXT/ELLIPSE/INSERT/SPLINE/DIMENSION/LEADER/HATCH/SOLID/3DFACE/MLINE/XLINE/RAY）">导入 DXF</button>
       <button class="btn" id="importBtn">导入 JSON</button>
       <button class="btn ghost" id="demoBtn">载入示例</button>
       <button class="btn ghost" id="newBtn" title="清空为空白图纸（可用 Ctrl+Z 撤销）">新建</button>
@@ -459,7 +467,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 <!-- 标题栏内容 -->
 <div class="modal-mask" id="tbMask">
   <div class="modal" style="width:min(460px,92vw)">
-    <header><h1>标题栏内容</h1><div class="spacer" style="flex:1"></div>
+    <header><h1>图框与标题栏</h1><div class="spacer" style="flex:1"></div>
       <button class="btn sm" id="tbClose">关闭</button></header>
     <div class="form" id="tbForm" style="padding:14px 16px"></div>
     <div class="foot"><button class="btn primary" id="tbApply">应用</button></div>
@@ -583,6 +591,74 @@ const CadCore = (function(){
   // 剖面线在图上就该比轮廓线淡一档，否则密密麻麻的细线会盖过零件的可见轮廓。
   const DEFAULT_LAYERS = {Part:7,Holes:1,Center:2,Hidden:3,Hatch:8,Dim:4,View:5,Text:6,Frame:7};
   const UNITS_MAP = {mm:4,cm:5,m:6,inch:1,in:1};
+
+  // ---------- 零件元信息（第十四轮：从 UI 层搬进内核） ----------
+  // 明细栏（P1）要把「名称 / 材料 / 规格 / 质量」画到图框上，而图框是内核里
+  // 由 buildPrimitives 生成的 —— 所以这几个纯函数必须在内核里。
+  // 一律搬过来、UI 侧改成引用，而不是两边各抄一份：两份表迟早会漂移，
+  // 表现就是「弹窗里的 BOM 和图纸上的明细栏对不上」。
+  const TYPE_LABEL={flange:"法兰",gear:"齿轮",plate:"带孔板",bracket:"支架",shaft:"轴",tube:"管",
+    cone:"圆锥",nut:"螺母",bolt:"螺栓",bearing:"轴承",pin:"圆锥销",dim:"标注",geom:"自由图形"};
+  // 材料库（密度 g/cm³）
+  const MATERIALS=[{n:"钢",d:7.85},{n:"不锈钢",d:7.93},{n:"铝合金",d:2.70},{n:"黄铜",d:8.50},
+                   {n:"紫铜",d:8.96},{n:"钛合金",d:4.51},{n:"尼龙",d:1.15},{n:"聚四氟乙烯",d:2.20}];
+  const matName=d=>{const m=MATERIALS.find(x=>Math.abs(x.d-(+d))<1e-6);return m?m.n:"自定义";};
+  // 单件材料密度：零件自选材料优先，否则用调用方给的默认密度（明细栏取 state.bomMat）
+  function partDensity(p,fallback){
+    const m=+p.mat;
+    return (isFinite(m)&&m>0)?m:fallback;
+  }
+  const DEFAULT_DENSITY=7.85;
+  // 主要规格：明细栏与 BOM 弹窗共用同一份文案
+  function partSpec(p){
+    const t=p.type;
+    if(t==="flange")return `Ø${p.od} ID${p.id} ×${p.nBolts}`;
+    if(t==="gear")return `m${p.module} z${p.teeth}`;
+    if(t==="plate")return `${p.w}×${p.h}${(+p.filletR||0)>0?` R${p.filletR}`:""}`;
+    if(t==="bracket")return `${p.w}×${p.h}`;
+    if(t==="shaft")return `Ø${(2*p.r).toFixed(0)} kw${p.kw}`;
+    if(t==="tube")return `Ø${p.od}/Ø${p.id}`;
+    if(t==="cone")return `R${p.r} h${p.thick}`;
+    if(t==="nut")return `s${p.s} d${p.d}`;
+    if(t==="bolt")return `M${p.d} ×${p.l}`;
+    if(t==="bearing")return `${p.d}×${p.D}×${p.thick}`;
+    if(t==="pin")return `Ø${p.d} ×${p.l}`;
+    if(t==="key")return `${p.w}×${p.h}`;
+    if(t==="dim"){const st=p.style||"linear";
+      if(st==="radius")return `R${p.r}`;
+      if(st==="diameter")return `Ø${r4(2*(+p.r||0))}`;
+      if(st==="angle")return `${r4((+p.a2||0)-(+p.a1||0))}°`;
+      return `${p.len}`;}
+    if(t==="geom"){
+      const g=p.geom||[];const n={};
+      g.forEach(q=>{n[q.kind]=(n[q.kind]||0)+1;});
+      const order=["line","polyline","circle","arc","point","text"];
+      return `${g.length} 图元`+(g.length?"（"+order.filter(k=>n[k]).map(k=>`${k}×${n[k]}`).join(" ")+"）":"");
+    }
+    return "";
+  }
+  // 标注（dim）与自由图形（geom）不是实体件：没有体积 / 质量，明细栏与 BOM 都要跳过。
+  const BOM_SKIP={dim:1,geom:1};
+  const isBomPart=p=>!BOM_SKIP[p.type];
+  // 明细栏 / BOM 的数据行。图纸上的明细栏与弹窗、CSV 三处共用这一份口径，
+  // 否则「图上 6 件、CSV 里 12 件」这类对不上会很难查。
+  function bomRows(state){
+    const rows=[];let seq=0;
+    for(const p of state.parts){
+      if(!isBomPart(p))continue;
+      seq++;
+      const qty=Math.max(1,Math.round(+p.qty||1));
+      const dens=partDensity(p,state.bomMat>0?state.bomMat:DEFAULT_DENSITY);
+      const V=partVolume(p).volume/1000;                 // mm³ → cm³
+      const mass=V>0?V*dens*qty:0;
+      rows.push({seq,pid:p._id,qty,
+        name:p._name||TYPE_LABEL[p.type]||p.type,
+        mat:p.mat?matName(+p.mat):matName(dens),
+        spec:partSpec(p),
+        mass:mass>0?mass.toFixed(1):"-"});
+    }
+    return rows;
+  }
   // 以 mm 为基准的单位系数。CadCore 是独立 IIFE，拿不到 UI 层的同名表，
   // 而 DXF 导入的单位换算与打印比例都必须用它，所以在这里再声明一份。
   const UNIT_MM = {mm:1,cm:10,m:1000,inch:25.4,in:25.4};
@@ -644,6 +720,41 @@ const CadCore = (function(){
     if (!isFinite(n) || n < 0) return 0;
     return n > MAX_REPEAT ? MAX_REPEAT : n;
   };
+  // ---------- 图元可用性判据（几何层总闸门） ----------
+  // 两类「不可用」：
+  //   ① 几何退化 —— 半径 ≤ 0 的圆/弧、点数 < 2 的折线。齿数填 0 就会产出 0 点折线，
+  //      导出的 DXF 里是 `LWPOLYLINE` + `90 0`：一个**声明 0 个顶点的空实体**，
+  //      连本工具自己都读不回来。
+  //   ② 坐标非有限 —— 半径字段填了 `"abc"` 这类非数字串时，`+part.r` 得到 NaN，
+  //      NaN 会一路流进图元坐标，最后在 DXF 里落成**字面量 `NaN` 字样**。
+  //      那不是「画得难看」，是**格式非法的文件**，AutoCAD / 中望打开会报错或整张图丢失。
+  // 判据写在几何层而不是只在画布兜底，是因为这一处能同时让六路输出干净：
+  // 画布 / SVG / DXF / 3D 网格 / G-code 刀路 / 剖面线闭环。
+  const FIN = v => typeof v === "number" && isFinite(v);
+  const FIN2 = p => !!p && FIN(p[0]) && FIN(p[1]);
+  function primFinite(p){
+    if(!p || typeof p !== "object") return false;
+    switch(p.kind){
+      case "line":     return FIN2(p.p1) && FIN2(p.p2);
+      case "circle":   return FIN2(p.center) && FIN(p.radius) && p.radius > 0;
+      case "arc":      return FIN2(p.center) && FIN(p.radius) && p.radius > 0 && FIN(p.a1) && FIN(p.a2);
+      case "polyline": return Array.isArray(p.points) && p.points.length >= 2 && p.points.every(FIN2);
+      case "point":    return FIN2(p.p);
+      case "text":     return p.value != null && FIN2(p.p) && FIN(p.height);
+      case "hatch":    return Array.isArray(p.loops) && p.loops.length > 0
+                         && p.loops.every(q => Array.isArray(q) && q.length >= 3 && q.every(FIN2));
+      // 标注的字段组合随 style 而变，可选字段由 dimGeom 用 `||0` 兜底，
+      // 所以只查「该样式必需的字段」。这里刻意不调 dimGeom ——
+      // 它本来就在每帧的绘制热路径上，再塞进过滤器会变成热路径上的热路径。
+      case "dim": {
+        const s = p.style || "linear";
+        if(s === "radius" || s === "diameter") return FIN2(p.c) && FIN(p.r);
+        if(s === "angle") return FIN2(p.v) && FIN(p.r);
+        return FIN2(p.p1) && FIN2(p.p2) && FIN2(p.meas);
+      }
+      default:         return true;   // 未知类型不拦，交给各自的渲染分支
+    }
+  }
   function partToPrimitives(part){
     const t = part.type;
     const layer = part.layer || "Part";
@@ -781,20 +892,20 @@ const CadCore = (function(){
         else if(q.kind==="polyline"){q.points=(q.points||[]).map(S);}
         else if(q.kind==="point"){q.p=S(q.p);}
         else if(q.kind==="text"){q.p=S(q.p);}
+        // dim / hatch 同属「导入图元」，各自有多个点字段；漏掉就 return 掉整条，
+        // 表现是「DXF 里明明有标注，导进来却少了一半内容」。
+        else if(q.kind==="dim"){for(const k of ["p1","p2","meas","c","v"])if(Array.isArray(q[k]))q[k]=S(q[k]);}
+        else if(q.kind==="hatch"){q.loops=(q.loops||[]).map(l=>(l||[]).map(S));}
         else return;
         prims.push(q);
       });
     }
-    // 退化图元过滤（第十一轮 D3 / D4）：半径 ≤ 0 的圆 / 弧没有几何意义。
-    // 表单里手滑输入负尺寸就会命中（法兰 OD = -120 → 半径 -60；轴承 D = 0 → 滚珠半径算成负）。
-    // 放在几何层而不是只在画布兜底，是因为这一处过滤能同时让六路输出干净：
-    // 画布 / SVG / DXF / 3D 网格 / G-code 刀路 / 剖面线闭环。
+    // 退化图元过滤（第十一轮 D3 / D4 起，第十四轮 D15 扩到「全部退化形态」）。
+    // 原来只拦「半径 ≤ 0 的圆 / 弧」；D15 实测还漏了两类：0 点折线（齿轮齿数 = 0）
+    // 和含 NaN 坐标的图元（半径字段填了非数字串）。三类都由 primFinite 统一判定。
     // 位置必须在剖面线取闭环**之前** —— 否则退化圆会被串链器当成一个环，
     // 既让 hatchLoopsOf 拿到空环，也会让包围盒被撑坏。
-    for(let i=prims.length-1;i>=0;i--){
-      const q=prims[i];
-      if((q.kind==="circle"||q.kind==="arc")&&!(q.radius>0))prims.splice(i,1);
-    }
+    for(let i=prims.length-1;i>=0;i--) if(!primFinite(prims[i]))prims.splice(i,1);
     // 剖面线（G7）：轮廓全部生成完之后再算。
     // 顺序很关键 —— 必须在 prims 里已经有完整轮廓时才取闭环，
     // 而且要在把 hatch 图元自己推进 prims **之前** 取，否则会把自己也算成一个环。
@@ -820,6 +931,11 @@ const CadCore = (function(){
       else if(g.kind==="arc"){for(let a=g.a1;a<=g.a2;a+=5*D2R){acc(g.center[0]+g.radius*Math.cos(a*D2R),g.center[1]+g.radius*Math.sin(a*D2R));}}
       else if(g.kind==="polyline"){(g.points||[]).forEach(pt=>acc(...pt));}
       else if(g.kind==="point"||g.kind==="text"){acc(...g.p);}
+      // dim / hatch 也要算进来：DXF 导入的 DIMENSION / HATCH 会以这两类图元挂在 geom 零件里，
+      // 漏掉的话「只有标注没有轮廓」的图层包围盒会是空的，cx,cy 落到 (0,0)，标注直接跑偏。
+      else if(g.kind==="dim"){const d=dimGeom(g);
+        for(const [a,b] of d.lines){acc(a[0],a[1]);acc(b[0],b[1]);}acc(d.text.p[0],d.text.p[1]);}
+      else if(g.kind==="hatch"){(g.loops||[]).forEach(l=>(l||[]).forEach(pt=>acc(pt[0],pt[1])));}
     });
     return minX>maxX?null:{minX,minY,maxX,maxY};
   }
@@ -994,32 +1110,47 @@ const CadCore = (function(){
     // 图框 / 标题栏：基于内容包围盒生成，追加后 2D 预览、DXF、SVG 三处同时生效
     prims.push(...titleBlockPrims(state,prims));
     // 图层显示开关（state.hidden）：对 2D 预览、DXF、SVG 同时生效
+    // 顺带过一遍 primFinite：partToPrimitives 内部已过滤过一次，但 autoDims /
+    // threeViews / titleBlockPrims / hatch 都是**另外的生产者**，任何一处漏掉，
+    // 坏图元照样会流到导出的 DXF 里。出口这道闸门是最后一道保险。
     const hid=state.hidden||{};
-    return prims.filter(p=>!hid[p.layer]);
+    return prims.filter(p=>!hid[p.layer]&&primFinite(p));
   }
+  // 图框布局快照（同 _viewInfo 的做法）：把「图框范围 / 标题栏+明细栏上边界 / 球标半径 /
+  // 各球标圆心 / 各零件包围盒」记下来，供回归测试断言。
+  // 这些量在函数内部是局部变量，测试拿不到；而球标的四条约束（在图框内、在标题栏之上、
+  // 不压别的零件、不互压）光看截图是验不出来的 —— 必须能取到数字才能断言。
+  const _frameInfo={};
   // 图框 + 标题栏（仅当 state.titleBlock 为真）；标题栏置于内容下方的留白内，避免压图
   function titleBlockPrims(state,prims){
-    if(!state.titleBlock||!prims.length) return [];
+    if(!state.titleBlock||!prims.length){for(const k in _frameInfo)delete _frameInfo[k];return [];}
     const bb=geomBBox(prims);
     const w=Math.max(bb.maxX-bb.minX,1), h=Math.max(bb.maxY-bb.minY,1);
     const unit=Math.max(w,h);
     const thh=Math.max(unit*0.12,20);            // 标题栏高度
+    const rh=thh/3;                              // 标题栏与明细栏共用行高，视觉上连成一体
     const padSide=unit*0.06;
+    // 明细栏（GB/T 10609.1）：贴在标题栏正上方，行高与标题栏一致，**表头行在最下面**，
+    // 零件行自下往上排。行数就是件数（dim / geom 不是实体件，bomRows 已经滤掉）。
+    const rows=state.bomTable?bomRows(state):[];
+    const bomH=rows.length?rh*(rows.length+1):0;
     const x0=bb.minX-padSide, x1=bb.maxX+padSide;
-    const y0=bb.minY-thh*1.15, y1=bb.maxY+padSide;
+    // 图框底边必须为「标题栏 + 明细栏」一起让位，否则明细栏会顶出框外 ——
+    // 这一步漏掉的话，明细栏越高、图框越包不住它，是最容易看走眼的地方。
+    const y0=bb.minY-thh*1.15-bomH, y1=bb.maxY+padSide;
     const out=[];
     const L=(a,b)=>out.push({kind:"line",p1:a,p2:b,layer:"Frame"});
     L([x0,y0],[x1,y0]); L([x1,y0],[x1,y1]); L([x1,y1],[x0,y1]); L([x0,y1],[x0,y0]);
     const tw=Math.min(Math.max(unit*0.5,90), x1-x0);
     const tx=x1-tw, ty=y0, tx1=x1, ty1=y0+thh;
     L([tx,ty],[tx1,ty]); L([tx1,ty],[tx1,ty1]); L([tx1,ty1],[tx,ty1]); L([tx,ty1],[tx,ty]);
-    const rows=3, rh=thh/rows, xm=tx+tw*0.58;
-    for(let i=1;i<rows;i++){const yy=ty+rh*i; L([tx,yy],[tx1,yy]);}
+    const nrow=3, rh3=thh/nrow, xm=tx+tw*0.58;
+    for(let i=1;i<nrow;i++){const yy=ty+rh3*i; L([tx,yy],[tx1,yy]);}
     L([xm,ty],[xm,ty1]);
-    const fs=Math.max(rh*0.42,3);
-    const T=(x,y,v)=>out.push({kind:"text",p:[x,y],value:v,height:fs,layer:"Frame",align:"start"});
+    const fs=Math.max(rh3*0.42,3);
+    const T=(x,y,v,al)=>out.push({kind:"text",p:[x,y],value:v,height:fs,layer:"Frame",align:al||"start"});
     const tb=state.tb||{};
-    const rowY=i=>ty+rh*(i+0.5);
+    const rowY=i=>ty+rh3*(i+0.5);
     const v=(x,d)=>(x===undefined||x===null||x==="")?d:String(x);
     T(tx+tw*0.02, rowY(0), "图号 "+v(tb.no,"-"));
     T(xm+tw*0.02, rowY(0), "比例 "+v(tb.scale,"1:1"));
@@ -1027,6 +1158,113 @@ const CadCore = (function(){
     T(xm+tw*0.02, rowY(1), "设计 "+v(tb.by,"-"));
     T(tx+tw*0.02, rowY(2), v(state.docName,"未命名图纸"));
     T(xm+tw*0.02, rowY(2), "日期 "+v(tb.date,new Date().toISOString().slice(0,10)));
+    // ---------- 明细栏 ----------
+    if(bomH){
+      const bx0=x1-tw, bx1=x1, by0=ty1, by1=ty1+bomH;    // 底边接标题栏顶边
+      L([bx0,by0],[bx1,by0]); L([bx1,by0],[bx1,by1]); L([bx1,by1],[bx0,by1]); L([bx0,by1],[bx0,by0]);
+      for(let i=1;i<=rows.length;i++){const yy=by0+rh*i; L([bx0,yy],[bx1,yy]);}
+      // 列宽按比例分，加起来正好 1.00 —— 竖线位置由累计和算，不写死坐标
+      const CW=[0.08,0.30,0.10,0.16,0.24,0.12];
+      const xs=[bx0];let acc=0;
+      for(const f of CW){acc+=f;xs.push(bx0+tw*acc);}
+      for(let i=1;i<xs.length-1;i++)L([xs[i],by0],[xs[i],by1]);
+      const fsb=Math.max(rh*0.40,2.5);
+      const TB=(x,y,val,al)=>out.push({kind:"text",p:[x,y],value:val,height:fsb,layer:"Frame",align:al||"middle"});
+      const cellY=i=>by0+rh*(i+0.5);
+      ["序号","名称","数量","材料","规格","质量"].forEach((t,i)=>TB((xs[i]+xs[i+1])/2, cellY(0), t));
+      rows.forEach((r,i)=>{
+        const y=cellY(i+1);
+        TB((xs[0]+xs[1])/2, y, String(r.seq));
+        TB(xs[1]+tw*0.015, y, r.name, "start");
+        TB((xs[2]+xs[3])/2, y, String(r.qty));
+        TB(xs[3]+tw*0.015, y, r.mat, "start");
+        TB(xs[4]+tw*0.015, y, r.spec, "start");
+        TB((xs[5]+xs[6])/2, y, r.mass);
+      });
+    }
+    // ---------- 件号球标 ----------
+    // 每个实体件一个圆圈 + 引线，序号与明细栏一一对应。
+    // 零件位置从**已生成的图元**按 _pid 反查，因此天然带上旋转 / 镜像 / 装配爆炸位移。
+    const ballInfo=[];
+    let rb=0;                                   // 球标半径（块外要用来写布局快照，故提到块外）
+    if(state.balloons&&rows.length){
+      rb=Math.max(thh*0.22,4);
+      const blockTop=ty1+bomH;                    // 「标题栏 + 明细栏」的上边界
+      const placed=[];
+      const clamp=(v,lo,hi)=>v<lo?lo:v>hi?hi:v;
+      // 先按零件把所有包围盒算出来：既用于定位，也用于「球标别压在别的零件上」的判定
+      const boxes=rows.map(r=>{
+        let mnx=1e9,mny=1e9,mxx=-1e9,mxy=-1e9,found=false;
+        for(const q of prims){
+          if(q._pid!==r.pid)continue;
+          const acc=(x,y)=>{if(!isFinite(x)||!isFinite(y))return;
+            if(x<mnx)mnx=x;if(x>mxx)mxx=x;if(y<mny)mny=y;if(y>mxy)mxy=y;found=true;};
+          if(q.kind==="line"){acc(q.p1[0],q.p1[1]);acc(q.p2[0],q.p2[1]);}
+          else if(q.kind==="circle"||q.kind==="arc"){acc(q.center[0]-q.radius,q.center[1]-q.radius);acc(q.center[0]+q.radius,q.center[1]+q.radius);}
+          else if(q.kind==="polyline")(q.points||[]).forEach(pt=>acc(pt[0],pt[1]));
+          else if(q.kind==="point")acc(q.p[0],q.p[1]);
+          else if(q.kind==="text")acc(q.p[0],q.p[1]);
+          else if(q.kind==="dim"){const g=dimGeom(q);
+            for(const [a,b] of g.lines){acc(a[0],a[1]);acc(b[0],b[1]);}acc(g.text.p[0],g.text.p[1]);}
+        }
+        return found?{mnx,mny,mxx,mxy}:null;
+      });
+      const hitBox=(cx,cy,self)=>boxes.some((b,i)=>i!==self&&b&&
+        cx+rb>b.mnx&&cx-rb<b.mxx&&cy+rb>b.mny&&cy-rb<b.mxy);
+      const hitBall=(cx,cy)=>placed.some(q=>Math.abs(q[0]-cx)<rb*2.6&&Math.abs(q[1]-cy)<rb*2.6);
+      // 8 个候选方位（四角 + 四边中点）。角落优先：角落处最不容易压到相邻零件。
+      const DIRS=[[1,1],[-1,1],[1,-1],[-1,-1],[0,1],[1,0],[0,-1],[-1,0]];
+      rows.forEach((r,idx)=>{
+        const bb=boxes[idx];if(!bb)return;
+        const {mnx,mny,mxx,mxy}=bb;
+        const acx=(mnx+mxx)/2, acy=(mny+mxy)/2;
+        const gap=rb*2.4;
+        // 逐方位试：角方位取角点、边方位取边中点，沿该方位外移一个球标直径。
+        // 要求同时满足「在图框内」「在标题栏/明细栏之上」「不压别的零件」「不与已放的球标重叠」。
+        // 这一层择优是必要的 —— 只按固定方位放，球标会压到相邻零件或顶出图框，
+        // 而球标一旦出框，打印/PDF 就直接被裁掉。
+        let best=null;
+        for(const [ux,uy] of DIRS){
+          const bx=ux?(ux>0?mxx:mnx):acx;
+          const by=uy?(uy>0?mxy:mny):acy;
+          const cx=clamp(bx+ux*gap,x0+rb,x1-rb);
+          const cy=clamp(by+uy*gap,blockTop+rb*1.4,y1-rb);
+          if(hitBox(cx,cy,idx))continue;
+          if(hitBall(cx,cy))continue;
+          best=[cx,cy];break;
+        }
+        if(!best){
+          // 8 个方位全被占（零件挤满图面）：退回「右上方 + 同列往上让位」的贪心法，
+          // 60 次上限防止病态输入下死循环。
+          let cx=clamp(mxx+gap,x0+rb,x1-rb), cy=clamp(mxy+gap,blockTop+rb*1.4,y1-rb);
+          for(let g=0;g<60;g++){
+            const hit=placed.find(q=>Math.abs(q[0]-cx)<rb*2.6&&Math.abs(q[1]-cy)<rb*2.6);
+            if(!hit)break;
+            cy=clamp(hit[1]+rb*2.6,blockTop+rb*1.4,y1-rb);
+          }
+          best=[cx,cy];
+        }
+        const [cx,cy]=best;
+        placed.push([cx,cy]);
+        // 引线终点落在**包围盒边界**上，而不是零件中心 ——
+        // 连到中心会从零件正中穿过去，图面看着像把零件划掉了。
+        const dx=acx-cx, dy=acy-cy, dd=Math.hypot(dx,dy)||1;
+        const s=[cx+dx/dd*rb, cy+dy/dd*rb];              // 从球标边缘出发
+        const ox=acx-s[0], oy=acy-s[1];
+        const slab=(o,d,lo,hi)=>{ if(Math.abs(d)<1e-12)return (o>=lo&&o<=hi)?[0,1]:null;
+          let a=(lo-o)/d,b=(hi-o)/d; if(a>b){const t=a;a=b;b=t;} return [a,b]; };
+        const sx=slab(s[0],ox,mnx,mxx), sy=slab(s[1],oy,mny,mxy);
+        let e=[acx,acy];
+        if(sx&&sy){const t=Math.max(sx[0],sy[0]); if(t>0&&t<=1)e=[s[0]+ox*t,s[1]+oy*t];}
+        out.push({kind:"line",p1:s,p2:e,layer:"Frame"});
+        out.push({kind:"circle",center:[cx,cy],radius:rb,layer:"Frame"});
+        out.push({kind:"text",p:[cx,cy],value:String(r.seq),height:rb*1.1,layer:"Frame"});
+        out.push({kind:"circle",center:e,radius:rb*0.16,layer:"Frame"});   // 落点小圆点
+        ballInfo.push({seq:r.seq,c:[cx,cy],lead:[s,e],box:[mnx,mny,mxx,mxy]});
+      });
+    }
+    Object.assign(_frameInfo,{x0,y0,x1,y1,thh,bomH,blockTop:ty1+bomH,
+      rows:rows.length,rb:ballInfo.length?rb:0,balls:ballInfo});
     return out;
   }
 
@@ -1728,20 +1966,141 @@ const CadCore = (function(){
     }
     return s+"0\nENDTAB\n";
   }
-  function toDXF(state){
+  /* ---------- 第十四轮 P2：把标注 / 剖面线导出成 DXF 原生实体（G12） ----------
+   * 原来标注只导出成 LINE+TEXT 的「视觉几何」：在别的 CAD 里看得见，但**改不了、不关联、
+   * 不驱动**（拖动零件时标注不会跟着走）。现在可选导出成 DXF 原生实体。
+   *
+   * DIMENSION 需要三样东西配套，缺一样 AutoCAD 就只显示空标注或直接报错：
+   *   ① 一条 DIMENSION 实体（70 定类型，10/13/14/15/42/50 描述参数）
+   *   ② 一个**匿名块**（BLOCKS 段里名字形如 *D1）装着这条标注的图形
+   *   ③ DIMSTYLE 表里存在被 3 组码引用的标注样式
+   * ②③ 是这类导出最常见的坑：只写 ① 的话多数 CAD 会因为「找不到块」而不画标注。
+   *
+   * HATCH 用「折线边界路径」形式，只需 91/92/73/93 + 10/20 顶点，刻意避开
+   * 72/73/75/76/77/78/98 那一大堆图案定义组码 —— 写错一个就可能让整份 DXF 读不进去。
+   */
+  const DXF_F4=v=>(isFinite(v)?Number(v):0).toFixed(4);
+  // 标注的图形 → 匿名块里的实体（LINE / TEXT）。块内实体放在 Dim 图层，
+  // 这样不必为了「块内实体按惯例放 0 层」而在 LAYER 表里多塞一个 0 层。
+  function dimBlockBody(p){
+    const g=dimGeom(p);
+    let s="";
+    for(const [a,b] of g.lines)
+      s+="0\nLINE\n8\nDim\n"+`10\n${DXF_F4(a[0])}\n20\n${DXF_F4(a[1])}\n30\n0.0\n11\n${DXF_F4(b[0])}\n21\n${DXF_F4(b[1])}\n31\n0.0\n`;
+    const t=g.text;
+    s+="0\nTEXT\n8\nDim\n"+`10\n${DXF_F4(t.p[0])}\n20\n${DXF_F4(t.p[1])}\n30\n0.0\n40\n${DXF_F4(t.h)}\n1\n${t.v}\n`+
+       `72\n1\n11\n${DXF_F4(t.p[0])}\n21\n${DXF_F4(t.p[1])}\n31\n0.0\n`;
+    return s;
+  }
+  // 一条 dim 图元 → {body: DIMENSION 实体文本, blk: 匿名块文本}
+  function dimEntityDXF(p,blockName){
+    const g=dimGeom(p),st=p.style||"linear";
+    const P=v=>`10\n${DXF_F4(v[0])}\n20\n${DXF_F4(v[1])}\n30\n0.0\n`;
+    const T=v=>`11\n${DXF_F4(v[0])}\n21\n${DXF_F4(v[1])}\n31\n0.0\n`;
+    const ov=p.text==null?"":String(p.text);
+    let type=0,body="";
+    const head=`0\nDIMENSION\n8\nDim\n2\n${blockName}\n3\nStandard\n`;
+    const ovl=ov===""?"":`1\n${ov}\n`;
+    if(st==="radius"||st==="diameter"){
+      const c=p.c||[0,0],r=Math.abs(+p.r)||1,a=(+p.a||0)*D2R;
+      const on=[c[0]+r*Math.cos(a),c[1]+r*Math.sin(a)];
+      type=st==="diameter"?3:4;
+      body=head+`70\n${type}\n`+ovl+
+        `42\n${DXF_F4(st==="diameter"?r*2:r)}\n`+
+        `40\n${DXF_F4(Math.max(3,r*0.5))}\n`+
+        `15\n${DXF_F4(c[0])}\n25\n${DXF_F4(c[1])}\n35\n0.0\n`+
+        P(on)+T(g.text.p);
+    } else if(st==="angle"){
+      const v=p.v||[0,0],r=Math.max(Math.abs(+p.r)||1,1e-6);
+      const a1=(+p.a1||0)*D2R;
+      let sw=((+p.a2||0)-(+p.a1||0))*D2R; while(sw<=0)sw+=2*Math.PI;
+      const mid=a1+sw/2;
+      type=5;
+      body=head+`70\n5\n`+ovl+
+        `42\n${DXF_F4(sw/D2R)}\n`+
+        `15\n${DXF_F4(v[0])}\n25\n${DXF_F4(v[1])}\n35\n0.0\n`+
+        `13\n${DXF_F4(v[0]+r*Math.cos(a1))}\n23\n${DXF_F4(v[1]+r*Math.sin(a1))}\n33\n0.0\n`+
+        `14\n${DXF_F4(v[0]+r*Math.cos(a1+sw))}\n24\n${DXF_F4(v[1]+r*Math.sin(a1+sw))}\n34\n0.0\n`+
+        P([v[0]+r*Math.cos(mid),v[1]+r*Math.sin(mid)])+T(g.text.p);
+    } else {
+      // 旋转线性标注（type 0）：13/14 是两条尺寸界线的起点，10 是尺寸线经过的点。
+      // 本工具的 meas 正是「尺寸线上一点」，与 10 组码含义一致，直接搬。
+      const p1=p.p1||[0,0],p2=p.p2||[0,0],m=p.meas||p1;
+      type=0;
+      body=head+`70\n0\n`+ovl+
+        `42\n${DXF_F4(Math.hypot(p2[0]-p1[0],p2[1]-p1[1]))}\n`+
+        `50\n${DXF_F4(+p.angle||0)}\n`+
+        P(m)+T(g.text.p)+
+        `13\n${DXF_F4(p1[0])}\n23\n${DXF_F4(p1[1])}\n33\n0.0\n`+
+        `14\n${DXF_F4(p2[0])}\n24\n${DXF_F4(p2[1])}\n34\n0.0\n`;
+    }
+    // 匿名块：70=1 表示「匿名块」，10/20/30 是基点（用 0,0，因为块内实体已是绝对坐标）
+    const blk="0\nBLOCK\n8\nDim\n2\n"+blockName+"\n70\n1\n10\n0.0\n20\n0.0\n30\n0.0\n3\n"+blockName+"\n"+
+      dimBlockBody(p)+"0\nENDBLK\n8\nDim\n";
+    return {body,blk};
+  }
+  // 剖面线 → DXF HATCH 实体（预定义 ANSI31 图案 + 折线边界路径）
+  function hatchEntityDXF(p){
+    const loops=p.loops||[];
+    if(!loops.length)return "";
+    let s="0\nHATCH\n8\nHatch\n10\n0.0\n20\n0.0\n30\n0.0\n210\n0.0\n220\n0.0\n230\n1.0\n"+
+      "2\nANSI31\n70\n0\n71\n0\n91\n"+loops.length+"\n";
+    loops.forEach((lp,li)=>{
+      // 92：bit1=外部边界，bit2=折线边界。第一条算外边界（3），其余算内部孔（2）。
+      // 73=1 表示折线闭合；72=0 表示顶点不带凸度。
+      s+="92\n"+(li===0?3:2)+"\n72\n0\n73\n1\n93\n"+lp.length+"\n";
+      for(const q of lp)s+="10\n"+DXF_F4(q[0])+"\n20\n"+DXF_F4(q[1])+"\n";
+    });
+    // 97=源边界对象数（0，本标注不与其它实体关联）；75/76=样式/图案类型；52/41=角度/比例；
+    // 47=图案像素尺寸；98=种子点数。76=1（预定义）时，图案定义由 CAD 自带的 acad.pat 提供，
+    // 不必自己写 78/53/43/44/45/46/79/49 那一串 —— 少写一大段就少一大段出错的机会。
+    s+="97\n0\n75\n0\n76\n1\n52\n"+DXF_F4(p.angle||45)+"\n41\n1.0\n47\n"+DXF_F4(Math.max(p.spacing||3,0.01))+"\n98\n0\n";
+    return s;
+  }
+  function toDXF(state,opts){
+    opts=opts||{};
     const prims=buildPrimitives(state);
     const layers=new Map();for(const k in DEFAULT_LAYERS)layers.set(k,DEFAULT_LAYERS[k]);
     prims.forEach(p=>{if(p.layer)layers.set(p.layer,DEFAULT_LAYERS[p.layer]||7);});
+    // 两个开关都是**默认关闭**：打开后产出的实体集合与原来不同，
+    // 会让既有的「导出→导入」往返口径（以及按 LINE 计数的那几处断言）整体位移。
+    // 需要「在别的 CAD 里能改标注」的用户勾上即可，默认保持字节级兼容。
+    const useDim=!!opts.dimEntity, useHatch=!!opts.hatchEntity;
+    let blocks="",dimEnts="",hatchEnts="",dimIdx=0;
+    if(useDim||useHatch){
+      for(const p of prims){
+        if(useDim&&p.kind==="dim"){
+          const bn="*D"+(++dimIdx);
+          const r=dimEntityDXF(p,bn);
+          blocks+=r.blk;dimEnts+=r.body;
+        } else if(useHatch&&p.kind==="hatch"){
+          hatchEnts+=hatchEntityDXF(p);
+        }
+      }
+    }
     let s="";
     // $LTSCALE=1：线型 pattern 按模型单位直接生效，与画布 / SVG 的显示一致。
     s+="0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n"+(UNITS_MAP[state.units]||4)+"\n9\n$LTSCALE\n40\n1.0\n0\nENDSEC\n";
-    // TABLES 内的顺序是规范强制的：LTYPE 必须排在 LAYER 之前。
+    // TABLES 内的顺序是规范强制的：LTYPE 必须排在 LAYER 之前，DIMSTYLE 排在 LAYER 之后。
     s+="0\nSECTION\n2\nTABLES\n"+ltypeTableDXF([...layers.keys()]);
     s+="0\nTABLE\n2\nLAYER\n70\n"+layers.size+"\n";
     for(const [name,color] of layers){s+="0\nLAYER\n70\n0\n2\n"+name+"\n62\n"+color+"\n6\n"+ltOf(name)+"\n";}
-    s+="0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n";
+    s+="0\nENDTAB\n";
+    if(useDim){
+      // DIMSTYLE 是「特殊表」：记录用 105 而不是 5 作为句柄组码，且必须带 100 子类标记。
+      s+="0\nTABLE\n2\nDIMSTYLE\n100\nAcDbSymbolTable\n70\n1\n"+
+         "0\nDIMSTYLE\n105\n1A\n100\nAcDbDimStyleTableRecord\n2\nStandard\n70\n0\n"+
+         "0\nENDTAB\n";
+    }
+    s+="0\nENDSEC\n0\nSECTION\n2\nBLOCKS\n"+blocks+"0\nENDSEC\n";
     s+="0\nSECTION\n2\nENTITIES\n";
-    for(const p of prims)s+=primToDXF(p);
+    for(const p of prims){
+      // 被实体化的那两类要跳过「视觉几何」那条老路，否则同一处会画两遍
+      if(useDim&&p.kind==="dim")continue;
+      if(useHatch&&p.kind==="hatch")continue;
+      s+=primToDXF(p);
+    }
+    s+=dimEnts+hatchEnts;
     s+="0\nENDSEC\n0\nEOF\n";
     return s;
   }
@@ -1752,7 +2111,10 @@ const CadCore = (function(){
    * 硬猜只会给出错的参数让用户更困惑。导入后是「真实的图」，可继续出图 / 加工。
    *
    * 支持：LINE / CIRCLE / ARC / LWPOLYLINE / POLYLINE+VERTEX / POINT / TEXT / MTEXT /
-   *       ELLIPSE（离散成折线）/ INSERT（块引用，含缩放·旋转·基点，递归深度上限 4）。
+   *       ELLIPSE（离散成折线）/ INSERT（块引用，含缩放·旋转·基点，递归深度上限 4）/
+   *       SPLINE（de Boor 求值，含有理样条）/ DIMENSION（还原成可再编辑的标注）/
+   *       LEADER / HATCH（折线边界 → 平行线剖面）/ SOLID / 3DFACE / MLINE /
+   *       XLINE / RAY（无限长，裁到图纸包围盒）。
    * 不支持的实体类型会被计数并如实报给用户，绝不静默丢弃。
    */
   // DXF $INSUNITS → mm 系数（1=inch, 4=mm, 5=cm, 6=m）；0/未知按 mm 处理
@@ -1899,8 +2261,253 @@ const CadCore = (function(){
     }
     return ents;
   }
+  /* ---------- 第十四轮 P2：补齐 9 类实体的导入（G11） ----------
+   * 真实图纸（AutoCAD / SolidWorks / 中望出图）里 SPLINE / DIMENSION / HATCH 极常见，
+   * 原来这 9 类只会被计数后丢弃 —— 用户看到「不支持 SPLINE ×12」却没有任何补救办法。
+   * 策略分三档：
+   *   ① 能忠实还原成参数化图元的还原（DIMENSION → dim 图元，导进来还能改数值）；
+   *   ② 还原不了的按几何离散（SPLINE 走 de Boor 求值、HATCH 边界弧离散成折线）；
+   *   ③ 无限长的（XLINE / RAY）留到全局包围盒算出来后再裁（见 dxfToGeomParts）。
+   */
+
+  // B 样条求值（de Boor）。有理样条（带权重）必须在**齐次坐标**里插值、最后再除回 w ——
+  // 先除权重再插值得到的是错的曲线（本该是圆弧的会变成歪的）。
+  function bsplineEval(ctrl,wt,kn,deg,u){
+    const n=ctrl.length;
+    if(!n)return [0,0];
+    if(deg<1||n<deg+1||kn.length<n+deg+1){
+      // 控制点或节点不足 → 退化成控制多边形上的线性插值，至少不产出 NaN
+      const t=Math.min(Math.max(u,0),1)*(n-1),i=Math.min(Math.floor(t),Math.max(n-2,0));
+      const a=ctrl[i],b=ctrl[i+1]||a;
+      return [a[0]+(b[0]-a[0])*(t-i), a[1]+(b[1]-a[1])*(t-i)];
+    }
+    let k=deg;
+    if(u>=kn[n])k=n-1;
+    else{let lo=deg,hi=n,mid;while(lo<hi-1){mid=(lo+hi)>>1;if(u<kn[mid])hi=mid;else lo=mid;}k=lo;}
+    const d=[];
+    for(let j=0;j<=deg;j++){
+      const i=k-deg+j,p=ctrl[i]||ctrl[ctrl.length-1],w=wt[i]>0?wt[i]:1;
+      d.push([p[0]*w,p[1]*w,w]);
+    }
+    for(let r=1;r<=deg;r++)for(let j=deg;j>=r;j--){
+      const i=k-deg+j,den=kn[i+deg-r+1]-kn[i];
+      const a=den>1e-12?(u-kn[i])/den:0;
+      d[j][0]=(1-a)*d[j-1][0]+a*d[j][0];
+      d[j][1]=(1-a)*d[j-1][1]+a*d[j][1];
+      d[j][2]=(1-a)*d[j-1][2]+a*d[j][2];
+    }
+    const w=d[deg][2];
+    return Math.abs(w)>1e-12?[d[deg][0]/w,d[deg][1]/w]:[d[deg][0],d[deg][1]];
+  }
+  // 按「出现顺序」配对重复组码（10/20、11/21 这类），与 recPts 同一套做法。
+  function pairPts(r,ca,cb){
+    const pts=[];let x=null,y=0;
+    for(const [c,v] of r.v){
+      if(c===ca){if(x!=null)pts.push([x,y]);x=parseFloat(v);y=0;}
+      else if(c===cb&&x!=null){const t=parseFloat(v);if(isFinite(t))y=t;}
+    }
+    if(x!=null)pts.push([x,y]);
+    return pts.filter(p=>isFinite(p[0])&&isFinite(p[1]));
+  }
+  // SPLINE：70=标志位（1 闭合 / 2 周期 / 4 有理）｜71=次数｜40=节点｜41=权重
+  //         10/20=控制点｜11/21=拟合点（wCode 用于 HATCH 边界样条，那里权重是 42）
+  function splinePts(r,wCode){
+    const flags=recNum(r,70,0);
+    const deg=Math.max(recNum(r,71,3)|0,1);
+    const ctrl=pairPts(r,10,20);
+    const fit=pairPts(r,11,21);
+    const kn=[],wt=[];
+    for(const [c,v] of r.v){
+      const t=parseFloat(v);if(!isFinite(t))continue;
+      if(c===40)kn.push(t);
+      else if(c===(wCode||41))wt.push(t);
+    }
+    const closed=(flags&1)!==0||(flags&2)!==0;
+    let pts=null;
+    if(ctrl.length>=deg+1&&kn.length>=ctrl.length+deg+1){
+      const N=Math.max(48,Math.min(256,ctrl.length*16));
+      const u0=kn[deg],u1=kn[ctrl.length];
+      pts=[];
+      for(let i=0;i<=N;i++){
+        const p=bsplineEval(ctrl,wt,kn,deg,u0+(u1-u0)*i/N);
+        if(isFinite(p[0])&&isFinite(p[1]))pts.push(p);
+      }
+      if(closed&&pts.length)pts.push(pts[0].slice());
+    } else if(fit.length>=2){
+      pts=fit.slice();
+      if(closed)pts.push(fit[0].slice());
+    } else if(ctrl.length>=2){
+      pts=ctrl.slice();        // 控制多边形兜底：比整条丢掉好
+    }
+    return pts&&pts.length>=2?pts:null;
+  }
+  // SOLID：四个角点 10/20、11/21、12/22、13/23。DXF 里顶点是按「Z」字序（1,2,4,3）写的，
+  // 照 10→11→12→13 连会画成自交的蝴蝶结 —— 必须把第 3、4 点对调。
+  function solidPts(r){
+    const p=[[recNum(r,10,0),recNum(r,20,0)],[recNum(r,11,0),recNum(r,21,0)],
+             [recNum(r,12,0),recNum(r,22,0)],[recNum(r,13,0),recNum(r,23,0)]];
+    const same=(a,b)=>Math.abs(a[0]-b[0])<1e-9&&Math.abs(a[1]-b[1])<1e-9;
+    const out=same(p[2],p[3])?[p[0],p[1],p[2]]:[p[0],p[1],p[3],p[2]];
+    const res=[];for(const q of out){if(!res.length||!same(res[res.length-1],q))res.push(q);}
+    return res.length>=3?res:null;
+  }
+  // 3DFACE：与 SOLID 同构，但第 4 点常被写成与第 3 点相同以表示三角形；顺序**不**对调
+  function facePts(r){
+    const p=[[recNum(r,10,0),recNum(r,20,0)],[recNum(r,11,0),recNum(r,21,0)],
+             [recNum(r,12,0),recNum(r,22,0)],[recNum(r,13,0),recNum(r,23,0)]];
+    const same=(a,b)=>Math.abs(a[0]-b[0])<1e-9&&Math.abs(a[1]-b[1])<1e-9;
+    const out=same(p[2],p[3])?[p[0],p[1],p[2]]:p;
+    const res=[];for(const q of out){if(!res.length||!same(res[res.length-1],q))res.push(q);}
+    return res.length>=3?res:null;
+  }
+  // HATCH：91=边界路径数。折线边界（92 的 bit2）→ 73=是否闭合、93=顶点数、10/20 若干；
+  //   边列表边界 → 93=边数，每条边 72=类型（1 直线 / 2 圆弧 / 3 椭圆弧 / 4 样条）+ 各自几何。
+  //   52=图案角、47=图案比例、76=图案类型。
+  //   本工具只画「一组平行线」，所以只需要拿到闭环 + 角度 + 间距。
+  function hatchPaths(r){
+    const loops=[],V=r.v;
+    let i=0;
+    while(i<V.length&&V[i][0]!==91)i++;
+    if(i>=V.length)return loops;
+    const npath=parseInt(V[i][1],10)||0; i++;
+    for(let pi=0;pi<npath&&i<V.length;pi++){
+      while(i<V.length&&V[i][0]!==92)i++;
+      if(i>=V.length)break;
+      const flag=parseInt(V[i][1],10)||0; i++;
+      const loop=[];
+      const addPt=(x,y)=>{
+        if(!isFinite(x)||!isFinite(y))return;
+        const p=loop[loop.length-1];
+        if(p&&Math.abs(p[0]-x)<1e-9&&Math.abs(p[1]-y)<1e-9)return;
+        loop.push([x,y]);
+      };
+      if(flag&2){
+        // ---- 折线边界 ----
+        let closed=true,cur=null;
+        while(i<V.length&&V[i][0]!==92&&V[i][0]!==97&&V[i][0]!==91){
+          const [c,v]=V[i];
+          if(c===73)closed=(parseInt(v,10)&1)===1;
+          else if(c===10)cur=parseFloat(v);
+          else if(c===20&&cur!=null){addPt(cur,parseFloat(v));cur=null;}
+          i++;
+        }
+        if(closed&&loop.length>2)addPt(loop[0][0],loop[0][1]);
+      } else {
+        // ---- 边列表边界 ----
+        let cnt=0;
+        while(i<V.length){
+          if(V[i][0]===93){cnt=parseInt(V[i][1],10)||0;i++;break;}
+          if(V[i][0]===92||V[i][0]===97||V[i][0]===91)break;
+          i++;
+        }
+        for(let e=0;e<cnt&&i<V.length;e++){
+          while(i<V.length&&V[i][0]!==72)i++;
+          if(i>=V.length)break;
+          const et=parseInt(V[i][1],10)||1; i++;
+          const seg=[];
+          while(i<V.length&&V[i][0]!==72&&V[i][0]!==92&&V[i][0]!==97&&V[i][0]!==91){seg.push(V[i]);i++;}
+          const g=(code,def)=>{for(const [c,v] of seg)if(c===code){const x=parseFloat(v);if(isFinite(x))return x;}return def;};
+          if(et===1){                                       // 直线边
+            addPt(g(10,0),g(20,0)); addPt(g(11,0),g(21,0));
+          } else if(et===2){                                // 圆弧边
+            const cx=g(10,0),cy=g(20,0),rr=g(40,0),s1=g(50,0),s2=g(51,360),ccw=(g(73,1)!==0);
+            if(rr>1e-12){
+              let sw=s2-s1;
+              if(ccw&&sw<=0)sw+=360;
+              if(!ccw&&sw>=0)sw-=360;
+              const N=Math.max(4,Math.ceil(Math.abs(sw)/10));
+              for(let k=0;k<=N;k++){const a=(s1+sw*k/N)*D2R;addPt(cx+rr*Math.cos(a),cy+rr*Math.sin(a));}
+            }
+          } else if(et===3){                                // 椭圆弧边
+            const cx=g(10,0),cy=g(20,0),mx=g(11,0),my=g(21,0),ratio=Math.abs(g(40,1))||1;
+            const t1=g(41,0);let t2=g(42,2*Math.PI);
+            let span=t2-t1; if(span<=0)span+=2*Math.PI;
+            const N=Math.max(4,Math.ceil(span/(10*D2R)));
+            for(let k=0;k<=N;k++){
+              const tt=t1+span*k/N;
+              addPt(cx+mx*Math.cos(tt)-my*ratio*Math.sin(tt), cy+my*Math.cos(tt)+mx*ratio*Math.sin(tt));
+            }
+          } else if(et===4){                                // 样条边
+            const sp=splinePts({v:seg},42);
+            if(sp)for(const q of sp)addPt(q[0],q[1]);
+          }
+        }
+      }
+      if(loop.length>=3)loops.push(loop);
+    }
+    return loops;
+  }
+  // DIMENSION：70 的低 3 位 = 类型（0 旋转线性 / 1 对齐 / 2 两线角度 / 3 直径 / 4 半径 /
+  //   5 三点角度 / 6 坐标）。10/20=定义点（线性=尺寸线经过的点；直径/半径=圆上一点）
+  //   13/23、14/24=两条尺寸界线起点｜15/25=圆心或角度顶点｜42=实测值｜50=旋转角
+  //   1=文字替代｜3=标注样式｜2=本标注图形所在的匿名块。
+  // 能还原成参数化 dim 的还原（导进来还能改数值），还原不了的退回「读它引用的匿名块」，
+  // 保证图形一条不丢 —— 这比「猜一个错的参数」对用户有用得多。
+  function dxfDimPrim(r,doc,depth){
+    const t=recNum(r,70,0)&7;
+    const txt=String(recVal(r,1,""));
+    const T=txt!==""?txt:undefined;
+    const has=(c)=>recVal(r,c,"")!=="";
+    const P10=[recNum(r,10,0),recNum(r,20,0)];
+    const P13=[recNum(r,13,0),recNum(r,23,0)];
+    const P14=[recNum(r,14,0),recNum(r,24,0)];
+    const P15=[recNum(r,15,0),recNum(r,25,0)];
+    const meas=recNum(r,42,NaN);
+    const angOf=p=>Math.atan2(p[1],p[0])/D2R;
+    if((t===3||t===4)&&(has(15)||has(10))){
+      const c=has(15)?P15:P10;
+      const rr=t===3?Math.abs(meas)/2:Math.abs(meas);
+      const rad=isFinite(rr)&&rr>1e-9?rr:Math.hypot(P10[0]-c[0],P10[1]-c[1]);
+      if(rad>1e-9)return [{kind:"dim",style:t===3?"diameter":"radius",c,r:rad,
+        a:angOf([P10[0]-c[0],P10[1]-c[1]]),text:T,layer:"Dim"}];
+    } else if(t===5&&has(13)&&has(14)&&has(15)){
+      const rr=Math.hypot(P10[0]-P15[0],P10[1]-P15[1]);
+      return [{kind:"dim",style:"angle",v:P15,
+        a1:angOf([P13[0]-P15[0],P13[1]-P15[1]]),
+        a2:angOf([P14[0]-P15[0],P14[1]-P15[1]]),
+        r:Math.max(rr,1e-6),text:T,layer:"Dim"}];
+    } else if((t===0||t===1)&&has(13)&&has(14)&&has(10)){
+      const ang=t===1?angOf([P14[0]-P13[0],P14[1]-P13[1]]):recNum(r,50,0);
+      return [{kind:"dim",style:"linear",p1:P13,p2:P14,angle:ang,meas:P10,
+        text:T!==undefined?T:(isFinite(meas)&&Math.abs(meas)>1e-9?String(r4(meas)):undefined),
+        layer:"Dim"}];
+    }
+    // 兜底：把本标注引用的匿名块里的图形原样搬过来（两线角度 / 坐标标注走这条路）
+    if(depth>4)return [];
+    const bn=String(recVal(r,2,"")).trim();
+    const blk=bn&&doc&&doc.blocks?doc.blocks[bn]:null;
+    if(blk&&blk.length){
+      const out=[];
+      for(const e of blk)for(const q of dxfEntPrims(e,"Dim",doc,depth+1))out.push(q);
+      return out;
+    }
+    return [];
+  }
+  // XLINE（双向无限构造线）/ RAY（单向射线）：本工具没有无限直线，
+  // 先记下「过点 + 单位方向」，等全局包围盒算出来后再裁到图纸范围内。
+  function infLineOf(r){
+    const p=[recNum(r,10,0),recNum(r,20,0)];
+    const d=[recNum(r,11,1),recNum(r,21,0)];
+    const L=Math.hypot(d[0],d[1]);
+    if(L<1e-12)return null;
+    return {p,d:[d[0]/L,d[1]/L]};
+  }
+  // 把无限直线裁到矩形（参数化 Liang-Barsky）。ray=true 时只保留 t≥0 的半边。
+  function clipInfLine(p,d,ray,box){
+    let t0=ray?0:-1e12,t1=1e12;
+    const clip=(o,dd,lo,hi)=>{
+      if(Math.abs(dd)<1e-12)return o>=lo&&o<=hi;
+      let a=(lo-o)/dd,b=(hi-o)/dd;if(a>b){const t=a;a=b;b=t;}
+      if(a>t0)t0=a;if(b<t1)t1=b;
+      return t0<=t1;
+    };
+    if(!clip(p[0],d[0],box[0],box[2]))return null;
+    if(!clip(p[1],d[1],box[1],box[3]))return null;
+    if(!(t1>t0))return null;
+    return [[p[0]+d[0]*t0,p[1]+d[1]*t0],[p[0]+d[0]*t1,p[1]+d[1]*t1]];
+  }
   // 单条实体 → 图元（不含 INSERT，INSERT 需要块表，单独处理）
-  function dxfEntPrims(ent,lay){
+  function dxfEntPrims(ent,lay,doc,depth){
     const r=ent.r,out=[];
     const L=lay;
     if(ent.t==="LINE"){
@@ -1952,7 +2559,39 @@ const CadCore = (function(){
         pts.push([c[0]+x+ux*Math.sin(t),c[1]+y+uy*Math.sin(t)]);
       }
       if(pts.length>=2)out.push({kind:"polyline",points:pts,closed:Math.abs(span-2*Math.PI)<1e-6,layer:L});
+    } else if(ent.t==="SPLINE"){
+      const pts=splinePts(r);
+      if(pts)out.push({kind:"polyline",points:pts,closed:(recNum(r,70,0)&3)!==0,layer:L});
+    } else if(ent.t==="DIMENSION"){
+      // 尺寸标注：优先还原成参数化 dim 图元（导进来还能改数值），否则读它的匿名块
+      out.push(...dxfDimPrim(r,doc,depth||0));
+    } else if(ent.t==="LEADER"){
+      // 引出线：76=顶点数，10/20 按出现顺序给出各顶点。引线指向的注释实体
+      // （340 句柄引用）本身也在 ENTITIES 里，会被单独导入，所以文字不会丢。
+      const pts=pairPts(r,10,20);
+      if(pts.length>=2)out.push({kind:"polyline",points:pts,closed:false,layer:L});
+    } else if(ent.t==="HATCH"){
+      // 剖面线：本工具画「一组平行线」，所以只取闭环 + 角度 + 间距。
+      // DXF 的 HATCH 没有直接给间距，用图案比例 47 × ANSI31 基准间距 3.175mm 折算。
+      const loops=hatchPaths(r);
+      if(loops.length){
+        const sc=Math.abs(recNum(r,47,1))||1;
+        out.push({kind:"hatch",loops,angle:recNum(r,52,45),spacing:Math.max(3.175*sc,0.1),layer:"Hatch"});
+      }
+    } else if(ent.t==="SOLID"){
+      const pts=solidPts(r);
+      if(pts)out.push({kind:"polyline",points:pts,closed:true,layer:L});
+    } else if(ent.t==="3DFACE"){
+      const pts=facePts(r);
+      if(pts)out.push({kind:"polyline",points:pts,closed:true,layer:L});
+    } else if(ent.t==="MLINE"){
+      // 多线（墙线）：本工具没有「多线样式」，取 11/21 顶点串作为中心线 ——
+      // 位置和走向是对的，线宽信息丢掉（如实记在 skipped 里，不假装还原了）。
+      const pts=pairPts(r,11,21);
+      if(pts.length>=2)out.push({kind:"polyline",points:pts,closed:false,layer:L});
     }
+    // XLINE / RAY 不在这里处理：它们无限长，必须先知道全局包围盒才能裁，
+    // 由 dxfToGeomParts 的 walk 拦截（块内嵌套的构造线会被计入 skipped）。
     return out;
   }
   // INSERT（块引用）：按基点→缩放→旋转→插入点 的顺序变换块内实体。
@@ -1972,7 +2611,7 @@ const CadCore = (function(){
     const mirror=sx*sy<0;
     const out=[];
     for(const e of b){
-      for(const q of dxfEntPrims(e,"Part")){
+      for(const q of dxfEntPrims(e,"Part",doc,(depth||0)+1)){
         const n=Object.assign({},q);
         if(n.kind==="line"){n.p1=F(n.p1);n.p2=F(n.p2);}
         else if(n.kind==="polyline"){n.points=n.points.map(F);}
@@ -1991,6 +2630,9 @@ const CadCore = (function(){
             n.a1=b1+rot;n.a2=b2+rot;
           } else {out.push({kind:"circle",center:F(n.center),radius:n.radius*Math.max(Math.abs(sx),Math.abs(sy)),layer:n.layer});continue;}
         }
+        // 块内嵌套的 dim / hatch 也要跟着块的变换走（否则块被移动/旋转后标注留在原地）
+        else if(n.kind==="dim"){for(const k of ["p1","p2","meas","c","v"])if(Array.isArray(n[k]))n[k]=F(n[k]);}
+        else if(n.kind==="hatch"){n.loops=(n.loops||[]).map(l=>(l||[]).map(F));}
         out.push(n);
       }
     }
@@ -2006,9 +2648,18 @@ const CadCore = (function(){
       if(!byLayer.has(srcLayer))byLayer.set(srcLayer,[]);
       byLayer.get(srcLayer).push(prim);
     };
+    const infQueue=[];
     const walk=(ents,depth)=>{
       for(const e of ents){
         const src=String(recVal(e.r,8,"0")).trim()||"0";
+        // 「实体名」是纯数字（"0" / "76"）说明上游文件的组码错位了 ——
+        // DXF 是「两行一组码」的格式，中间少一行就会从那里起整体错位，
+        // 于是「0 组码 + 数值」被读成「名为 76 的实体」。这不是「本工具不认某种实体」，
+        // 必须单独报出来，否则用户会去查一个根本不存在的实体类型。
+        if(/^\d+$/.test(e.t)){
+          skipped["疑似错位(组码被当成实体名)"]=(skipped["疑似错位(组码被当成实体名)"]||0)+1;
+          continue;
+        }
         if(e.t==="INSERT"){
           const ip=dxfInsertPrims(e,doc,depth);
           if(ip===null){skipped["INSERT(块缺失)"]=(skipped["INSERT(块缺失)"]||0)+1;continue;}
@@ -2017,7 +2668,15 @@ const CadCore = (function(){
           continue;
         }
         if(e.t==="ATTRIB"||e.t==="SEQEND"||e.t==="VERTEX")continue;
-        const prims=dxfEntPrims(e,mapDXFLayer(src,doc.layers));
+        // 构造线 / 射线：无限长，先挂起，等全局包围盒出来再裁（见下方 infQueue 处理）
+        if(e.t==="XLINE"||e.t==="RAY"){
+          const inf=infLineOf(e.r);
+          if(!inf){skipped[e.t]=(skipped[e.t]||0)+1;continue;}
+          counts[e.t]=(counts[e.t]||0)+1;
+          infQueue.push({t:e.t,src,inf,ray:e.t==="RAY",lay:mapDXFLayer(src,doc.layers)});
+          continue;
+        }
+        const prims=dxfEntPrims(e,mapDXFLayer(src,doc.layers),doc,depth);
         if(!prims.length){
           if(!KNOWN_ENT[e.t]){unsupported.add(e.t);}
           else skipped[e.t]=(skipped[e.t]||0)+1;
@@ -2029,6 +2688,27 @@ const CadCore = (function(){
     };
     // BLOCKS 里的实体不进主图（只通过 INSERT 引用），这里只走 ENTITIES
     walk(doc.entities,0);
+    // ---- 无限直线裁剪 ----
+    // 先按「有限内容」的全局包围盒（各图层局部盒取并集），再把构造线/射线裁到它外扩 15% 的框里。
+    // 直接给个固定长度是不行的：图很小时构造线会撑爆包围盒，图很大时又短得看不见。
+    if(infQueue.length){
+      let bx0=1e9,by0=1e9,bx1=-1e9,by1=-1e9,any=false;
+      for(const [,ps] of byLayer){
+        const b=geomBBoxLocal(ps);
+        if(!b)continue;
+        any=true;
+        if(b.minX<bx0)bx0=b.minX; if(b.minY<by0)by0=b.minY;
+        if(b.maxX>bx1)bx1=b.maxX; if(b.maxY>by1)by1=b.maxY;
+      }
+      if(!any){bx0=by0=-100;bx1=by1=100;}        // 整张图只有构造线：给个默认视野
+      const pad=Math.max(bx1-bx0,by1-by0,1)*0.15;
+      const box=[bx0-pad,by0-pad,bx1+pad,by1+pad];
+      for(const it of infQueue){
+        const seg=clipInfLine(it.inf.p,it.inf.d,it.ray,box);
+        if(!seg){skipped[it.t]=(skipped[it.t]||0)+1;continue;}
+        push({kind:"line",p1:seg[0],p2:seg[1],layer:it.lay},it.src);
+      }
+    }
     const uIn=doc.insunits==null?null:(INSUNITS_MM[doc.insunits]||null);
     const fromMM=uIn==null?1:uIn;
     const toMM=UNIT_MM[opts.units]||1;
@@ -2050,9 +2730,13 @@ const CadCore = (function(){
       layers:Object.keys(doc.layers).length,blocks:Object.keys(doc.blocks).length,
       total:Object.keys(counts).reduce((s,k)=>s+counts[k],0)};
   }
-  // 已知但不产生图元的实体（空圆 / 空文字 / 空折线）—— 与「不支持的类型」区分开，
-  // 否则用户会看到「不支持 TEXT」这种误导性提示。
-  const KNOWN_ENT={LINE:1,CIRCLE:1,ARC:1,LWPOLYLINE:1,POLYLINE:1,POINT:1,TEXT:1,MTEXT:1,ELLIPSE:1,INSERT:1,ATTRIB:1,SEQEND:1,VERTEX:1};
+  // 已知但不产生图元的实体（空圆 / 空文字 / 空折线 / 解析不出边界的剖面线）—— 与「不支持的类型」
+  // 区分开，否则用户会看到「不支持 TEXT」这种误导性提示。
+  // 第十四轮 P2 起，这 9 类不再算「不支持」：SPLINE / DIMENSION / LEADER / HATCH /
+  // SOLID / 3DFACE / MLINE / XLINE / RAY 都有了各自的解析分支，只有「有实体但没产出图元」
+  // （例如边界全是空顶点的 HATCH）才会落到 skipped。
+  const KNOWN_ENT={LINE:1,CIRCLE:1,ARC:1,LWPOLYLINE:1,POLYLINE:1,POINT:1,TEXT:1,MTEXT:1,ELLIPSE:1,INSERT:1,ATTRIB:1,SEQEND:1,VERTEX:1,
+    SPLINE:1,DIMENSION:1,LEADER:1,HATCH:1,SOLID:1,"3DFACE":1,MLINE:1,XLINE:1,RAY:1};
   // 局部坐标 ↔ 绝对坐标的平移。刻意**不做 r4 舍入**：
   // 导入时要先移到局部、输出时再加回 (cx,cy)，两次舍入会在 1e-4 量级上
   // 反复跨过边界，让「导出 → 导入」的往返出现肉眼可见的 0.001 级偏差。
@@ -2063,6 +2747,12 @@ const CadCore = (function(){
     if(q.kind==="circle"||q.kind==="arc")return {...q,center:S(q.center)};
     if(q.kind==="polyline")return {...q,points:(q.points||[]).map(S)};
     if(q.kind==="point"||q.kind==="text")return {...q,p:S(q.p)};
+    // DIMENSION / HATCH 导入后同样是 geom 零件的成员，必须一起平移 ——
+    // 只搬 line/circle/polyline 的话，拖动零件时标注和剖面线会钉在原地。
+    if(q.kind==="dim"){const o={...q};
+      for(const k of ["p1","p2","meas","c","v"])if(Array.isArray(o[k]))o[k]=S(o[k]);
+      return o;}
+    if(q.kind==="hatch")return {...q,loops:(q.loops||[]).map(l=>(l||[]).map(S))};
     return q;
   }
   // spec JSON 里的几何量只留 4 位小数：DXF 导入动辄上千条图元，
@@ -2077,6 +2767,19 @@ const CadCore = (function(){
       if(q.kind==="point")return {kind:"point",p:P(q.p),layer:q.layer};
       if(q.kind==="text")return {kind:"text",p:P(q.p),value:String(q.value==null?"":q.value),
         height:r4(q.height||3),layer:q.layer,align:q.align};
+      // dim / hatch 必须显式列出：本函数对未知类型返回 null，而调用处 .filter(Boolean)
+      // 会把它丢掉 —— 也就是「导入的标注/剖面线存成 spec JSON 时无声消失」。
+      if(q.kind==="dim"){const o={kind:"dim",style:q.style||"linear",layer:q.layer,
+        text:q.text==null?undefined:String(q.text)};
+        for(const k of ["p1","p2","meas","c","v"])if(Array.isArray(q[k]))o[k]=P(q[k]);
+        if(isFinite(q.r))o.r=r4(q.r);
+        if(isFinite(q.a))o.a=r4(q.a);
+        if(isFinite(q.a1))o.a1=r4(q.a1);
+        if(isFinite(q.a2))o.a2=r4(q.a2);
+        if(isFinite(q.angle))o.angle=r4(q.angle);
+        return o;}
+      if(q.kind==="hatch")return {kind:"hatch",loops:(q.loops||[]).map(l=>(l||[]).map(P)),
+        angle:r4(q.angle||0),spacing:r4(q.spacing||3),layer:q.layer};
       return null;
     }).filter(Boolean);
   }
@@ -2088,6 +2791,13 @@ const CadCore = (function(){
     if(q.kind==="polyline")return {...q,points:(q.points||[]).map(S)};
     if(q.kind==="point")return {...q,p:S(q.p)};
     if(q.kind==="text")return {...q,p:S(q.p),height:(+q.height||3)*f};
+    // 同 movePrim：dim / hatch 的坐标与尺寸都要跟着单位换算走
+    if(q.kind==="dim"){const o={...q};
+      for(const k of ["p1","p2","meas","c","v"])if(Array.isArray(o[k]))o[k]=S(o[k]);
+      if(isFinite(o.r))o.r=o.r*f;
+      return o;}
+    if(q.kind==="hatch")return {...q,loops:(q.loops||[]).map(l=>(l||[]).map(S)),
+      spacing:(+q.spacing||0)*f};
     return q;
   }
 
@@ -2359,35 +3069,45 @@ ${body}
     return out;
   }
 
+  // 单个零件 → spec 片段。抽成独立函数是第十四轮 P3 的需要：
+  // 「我的零件」库要把零件存进 localStorage 再插回来，如果库自己另写一套字段表，
+  // 两份表迟早漂移，表现就是「存下来再插回来少了个字段」。与 specFromState 共用同一份。
+  function partToSpec(p){
+    return {
+      type:p.type,
+      ...(p.type==="flange"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id,boltCircle:p.boltCircle,boltR:p.boltR,nBolts:p.nBolts}:{}),
+      ...(p.type==="gear"?{cx:p.cx,cy:p.cy,module:p.module,teeth:p.teeth,holeR:p.holeR}:{}),
+      ...(p.type==="plate"?{x:p.x,y:p.y,w:p.w,h:p.h,filletR:p.filletR||0,holes:(p.holes||[])}:{}),
+      ...(p.type==="bracket"?{x:p.x,y:p.y,w:p.w,h:p.h,t:p.t,holes:(p.holes||[])}:{}),
+      ...(p.type==="shaft"?{cx:p.cx,cy:p.cy,r:p.r,kw:p.kw,kd:p.kd}:{}),
+      ...(p.type==="tube"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id}:{}),
+      ...(p.type==="cone"?{cx:p.cx,cy:p.cy,r:p.r}:{}),
+      ...(p.type==="nut"?{cx:p.cx,cy:p.cy,s:p.s,d:p.d,m:p.m}:{}),
+      ...(p.type==="bolt"?{cx:p.cx,cy:p.cy,s:p.s,k:p.k,d:p.d,l:p.l}:{}),
+      ...(p.type==="bearing"?{cx:p.cx,cy:p.cy,d:p.d,D:p.D,B:p.thick}:{}),
+      ...(p.type==="pin"?{cx:p.cx,cy:p.cy,d:p.d,l:p.l}:{}),
+      // 标注：style 决定用哪些字段（线性用 len/ang/off，半径用 r/dir，角度用 a1/a2/ar）
+      ...(p.type==="dim"?{cx:p.cx,cy:p.cy,style:p.style||"linear",len:p.len,ang:p.ang,off:p.off,
+        r:p.r,dir:p.dir,a1:p.a1,a2:p.a2,ar:p.ar,text:p.text}:{}),
+      // 自由图形（DXF 导入）：几何量较大，只保留 4 位小数，避免 spec JSON 膨胀
+      ...(p.type==="geom"?{cx:p.cx,cy:p.cy,layer:p.layer||"Part",geom:compactGeom(p.geom)}:{}),
+      thick:p.thick, out2d:p.out2d!==false, out3d:p.out3d===true, autoDim:!!p.autoDim, rot:p.rot||0, qty:p.qty||1,
+      mirror:p.mirror||"",
+      // 剖面线（G7）：开关 + 角度 + 间距。只对 HATCH_TYPES 里的类型有意义，
+      // 但一并写出便于「换个类型再换回来」时不丢设置。
+      hatch:!!p.hatch,
+      hatchAngle:p.hatchAngle!==undefined?+p.hatchAngle:HATCH_DEF.angle,
+      hatchSpacing:p.hatchSpacing!==undefined?+p.hatchSpacing:HATCH_DEF.spacing,
+      mat:p.mat||"", _name:p._name
+    };
+  }
   function specFromState(state){
     return {
       name:state.docName, units:state.units, title_block:!!state.titleBlock,
+      bom_table:!!state.bomTable, balloons:!!state.balloons,
       tb:state.tb||{}, hidden:state.hidden||{},
       views:!!state.views, iso:!!state.iso,
-      parts:state.parts.map(p=>({
-        type:p.type,
-        ...(p.type==="flange"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id,boltCircle:p.boltCircle,boltR:p.boltR,nBolts:p.nBolts}:{}),
-        ...(p.type==="gear"?{cx:p.cx,cy:p.cy,module:p.module,teeth:p.teeth,holeR:p.holeR}:{}),
-        ...(p.type==="plate"?{x:p.x,y:p.y,w:p.w,h:p.h,filletR:p.filletR||0,holes:(p.holes||[])}:{}),
-        ...(p.type==="bracket"?{x:p.x,y:p.y,w:p.w,h:p.h,t:p.t,holes:(p.holes||[])}:{}),
-        ...(p.type==="shaft"?{cx:p.cx,cy:p.cy,r:p.r,kw:p.kw,kd:p.kd}:{}),
-        ...(p.type==="tube"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id}:{}),
-        ...(p.type==="cone"?{cx:p.cx,cy:p.cy,r:p.r}:{}),
-        ...(p.type==="nut"?{cx:p.cx,cy:p.cy,s:p.s,d:p.d,m:p.m}:{}),
-        ...(p.type==="bolt"?{cx:p.cx,cy:p.cy,s:p.s,k:p.k,d:p.d,l:p.l}:{}),
-        ...(p.type==="bearing"?{cx:p.cx,cy:p.cy,d:p.d,D:p.D,B:p.thick}:{}),
-        ...(p.type==="pin"?{cx:p.cx,cy:p.cy,d:p.d,l:p.l}:{}),
-        // 自由图形（DXF 导入）：几何量较大，只保留 4 位小数，避免 spec JSON 膨胀
-        ...(p.type==="geom"?{cx:p.cx,cy:p.cy,layer:p.layer||"Part",geom:compactGeom(p.geom)}:{}),
-        thick:p.thick, out2d:p.out2d!==false, out3d:p.out3d===true, autoDim:!!p.autoDim, rot:p.rot||0, qty:p.qty||1,
-        mirror:p.mirror||"",
-        // 剖面线（G7）：开关 + 角度 + 间距。只对 HATCH_TYPES 里的类型有意义，
-        // 但一并写出便于「换个类型再换回来」时不丢设置。
-        hatch:!!p.hatch,
-        hatchAngle:p.hatchAngle!==undefined?+p.hatchAngle:CadCore.HATCH_DEF.angle,
-        hatchSpacing:p.hatchSpacing!==undefined?+p.hatchSpacing:CadCore.HATCH_DEF.spacing,
-        mat:p.mat||"", _name:p._name
-      }))
+      parts:state.parts.map(partToSpec)
     };
   }
 
@@ -3109,6 +3829,10 @@ ${body}
   }
 
   return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP,threeViews,meshEdges,projEdges,toGCode,dimGeom,gcodeSegs,chainSegs,autoDims,mirrorPrims,partToPrimitives,viewInfo:_viewInfo,ringSampler,ringBandAngles,
+    // 第十四轮：零件元信息搬进内核（明细栏要用）+ 图元可用性判据
+    TYPE_LABEL,MATERIALS,matName,partDensity,partSpec,isBomPart,bomRows,DEFAULT_DENSITY,primFinite,
+    // 第十四轮 P3：零件 ↔ spec 片段的唯一序列化入口（specFromState 与「我的零件」库共用）
+    partToSpec,
     // P3 制造深化：刀补 / 引入引出 / 顺序优化 的几何内核
     GCODE_DEF,segLen,segTanAt,offsetSeg,offsetPath,joinSegs,orderPaths,leadSeg,leadFor,
     rapidOf,pathArea,reversePath,rotateClosed,arcPts,
@@ -3120,14 +3844,21 @@ ${body}
     // 第十轮（G7 剖面线 / G8 角度吸附）
     HATCH_DEF,HATCH_TYPES,hatchLines,hatchLoopsOf,HATCH_LAYERS,snapAngle,
     // 阵列数上限（第十一轮 D5 / D6 / D7）：UI 侧的阵列孔生成也要用同一套钳制
-    MAX_REPEAT,clampRepeat};
+    MAX_REPEAT,clampRepeat,
+    // 第十四轮 P2：G11 导入解析器 / G12 实体化导出，都要能单独断言（不只走整份 DXF）
+    splinePts,bsplineEval,hatchPaths,clipInfLine,infLineOf,dxfEntPrims,dxfDimPrim,
+    dimEntityDXF,hatchEntityDXF,solidPts,facePts,
+    // 第十四轮 P1：图框布局快照（球标四条约束只能靠它断言；同 viewInfo 的做法）
+    frameInfo:_frameInfo};
 })();
 
 /* =========================================================================
  * UI 层
  * ========================================================================= */
 (function(){
-  const TYPE_LABEL={flange:"法兰",gear:"齿轮",plate:"带孔板",bracket:"支架",shaft:"轴",tube:"管",cone:"圆锥",nut:"螺母",bolt:"螺栓",bearing:"轴承",pin:"圆锥销",dim:"标注",geom:"自由图形"};
+  // 零件元信息（类型名 / 材料 / 规格 / 密度）已搬进内核 —— 明细栏要画到图框上，
+  // 而图框由内核的 buildPrimitives 生成。UI 侧一律引用，不再各留一份。
+  const TYPE_LABEL=CadCore.TYPE_LABEL;
   // 这些类型的 3D 厚度取自 thick；nut 用 m、bolt 用 k/l、pin 用 l，故不出 thick 输入框
   const THICK_TYPES={flange:1,gear:1,plate:1,bracket:1,tube:1,shaft:1,cone:1,bearing:1};
   // 单位换算：以 mm 为基准
@@ -3136,10 +3867,60 @@ ${body}
   // 把 90° 乘 25.4 会把角度标成 2286°。
   const DIM_KEYS=["cx","cy","x","y","w","h","od","id","boltCircle","boltR","module","holeR",
                   "r","kw","kd","s","d","D","B","l","m","t","thick","filletR","len","off","ar"];
+  // ---------- 数值字段合法性（第十四轮 D15） ----------
+  // 背景：`loadSpec` 原来只做「缺字段补默认值」，`np[k]=v` 原样透传。
+  // 但 spec 是用户可以手改的（导入 JSON 是正式入口），`{"type":"shaft","r":"abc"}`
+  // 会让 `+part.r` 得到 NaN，NaN 一路流到图元坐标，最后在导出的 DXF 里落成
+  // **字面量 `NaN` 字样** —— 那是格式非法的文件，AutoCAD 打开会报错或整张图丢失，
+  // 而 UI 还在提示「已载入 spec」。`{"teeth":0}` 则产出 0 顶点折线，
+  // 在 DXF 里是 `LWPOLYLINE` + `90 0` 的空实体，连本工具自己都读不回来。
+  //
+  // 关键认识：**「没给字段」和「给了但不合法」是两回事**。
+  // 前者补默认值就够；后者必须显式修正，否则坏值会安静地穿过去。
+  // 字段名做键（而不是「类型 + 字段」）—— 同一个字段名在各零件里含义一致
+  // （d 就是直径、t 就是厚度、m 就是高度），拆成两张表只会让它们慢慢漂移。
+  const FIELD_RULE={
+    w:{min:1e-6},h:{min:1e-6},t:{min:1e-6},r:{min:1e-6},od:{min:1e-6},
+    module:{min:1e-6},thick:{min:1e-6},l:{min:1e-6},s:{min:1e-6},d:{min:1e-6},
+    D:{min:1e-6},k:{min:1e-6},m:{min:1e-6},B:{min:1e-6},len:{min:0},ar:{min:1e-6},
+    id:{min:0},kw:{min:0},kd:{min:0},boltR:{min:0},boltCircle:{min:0},
+    holeR:{min:0},filletR:{min:0},off:{min:-1e9},angle:{min:-1e9},
+    nBolts:{min:0,int:true},teeth:{min:3,int:true},
+  };
+  // 哪些键是「几何数值」：与单位换算表同源（长度量），另加角度量与 rot。
+  // 同源的好处是将来给 DIM_KEYS 加字段，校验自动跟上，不会漏。
+  // teeth / nBolts 是「个数」不是长度，所以不在 DIM_KEYS 里，必须单独补上 ——
+  // 它们同样能产出退化几何（teeth=0 → 0 顶点折线）。
+  const NUM_KEYS=new Set(DIM_KEYS.concat(["rot","ang","dir","a1","a2","teeth","nBolts"]));
+  const DIM_STYLES=["linear","radius","diameter","angle"];
+  // 某类型全部数值字段的默认值，直接取 defaultPart(type) —— 不另抄一份常量表。
+  const _numDefaults=new Map();
+  function numDefaults(type){
+    if(!_numDefaults.has(type)){
+      const d=defaultPart(type),o={};
+      for(const k in d)if(typeof d[k]==="number"&&isFinite(d[k]))o[k]=d[k];
+      _numDefaults.set(type,o);
+    }
+    return _numDefaults.get(type);
+  }
+  // 单个数值字段的净化。返回 {value,fixed}，fixed 用于统计「本次载入修正了几个非法字段」。
+  //   非数（"abc" / {} / 数组）→ 回落该字段默认值；
+  //   越界 / 该取整（teeth、nBolts）→ 钳制到合法区间（优先回落到默认值，比夹成 1e-6 更好懂）。
+  // 注意 `Number("")` 是 0 而不是 NaN，所以「空串」不会被上面那条接住 ——
+  // 它由下面的 min 规则接住（0 < 1e-6 → 回落默认值）。两条路都必须有。
+  function sanitizeNum(key,raw,def){
+    const fallback=(def!==undefined&&isFinite(def))?def:0;
+    const n=Number(raw);
+    if(!isFinite(n))return {value:fallback,fixed:true};
+    const rule=FIELD_RULE[key];
+    if(!rule)return {value:n,fixed:false};
+    let v=rule.int?Math.round(n):n;
+    if(rule.min!==undefined&&v<rule.min)v=fallback>rule.min?fallback:rule.min;
+    return {value:v,fixed:v!==n};
+  }
   // 材料库（密度 g/cm³）；零件未指定时用 BOM 的默认材料
-  const MATERIALS=[{n:"钢",d:7.85},{n:"不锈钢",d:7.93},{n:"铝合金",d:2.70},{n:"黄铜",d:8.50},
-                   {n:"紫铜",d:8.96},{n:"钛合金",d:4.51},{n:"尼龙",d:1.15},{n:"聚四氟乙烯",d:2.20}];
-  const matName=d=>{const m=MATERIALS.find(x=>Math.abs(x.d-(+d))<1e-6);return m?m.n:"自定义";};
+  const MATERIALS=CadCore.MATERIALS;
+  const matName=CadCore.matName;
   const today=()=>new Date().toISOString().slice(0,10);
   const defaultTb=()=>({no:"",mat:"",scale:"1:1",by:"",date:today()});
   const GB={
@@ -3251,7 +4032,7 @@ ${body}
       ]
     };
   }
-  function newState(){return {docName:"未命名图纸",units:"mm",titleBlock:false,explode:0,
+  function newState(){return {docName:"未命名图纸",units:"mm",titleBlock:false,bomTable:false,balloons:false,explode:0,
     tb:defaultTb(),hidden:{},parts:[defaultPart("flange")]};}
 
   // ---------- DOM ----------
@@ -3977,9 +4758,25 @@ ${body}
   }
   function currentSpec(){return CadCore.specFromState(state);}
 
+  // DXF 导出的两个实体化开关（第十四轮 P2 / G12）。默认关闭：
+  // 打开后产出的实体集合与原来不同，会让既有「导出→导入」往返口径与按 LINE 计数的断言整体位移，
+  // 所以默认保持字节级兼容；需要「在别的 CAD 里能改标注」时勾上即可。
+  const dxfOpts={dimEntity:false,hatchEntity:false};
+  const dxfOptChk=()=>[
+    ["dxfDimEnt","dimEntity"],
+    ["dxfHatchEnt","hatchEntity"],
+  ];
+  dxfOptChk().forEach(([id,key])=>{
+    const el=$(id);if(!el)return;
+    el.checked=!!dxfOpts[key];
+    el.addEventListener("change",()=>{dxfOpts[key]=!!el.checked;});
+  });
   $("dxfBtn").addEventListener("click",()=>{
-    const dxf=CadCore.toDXF(state);download((state.docName||"drawing")+".dxf",dxf,"application/dxf");
-    toast("已生成 DXF（AutoCAD/中望/LibreCAD 可打开）");
+    const dxf=CadCore.toDXF(state,dxfOpts);
+    download((state.docName||"drawing")+".dxf",dxf,"application/dxf");
+    const extra=(dxfOpts.dimEntity||dxfOpts.hatchEntity)
+      ? "（含原生" + [dxfOpts.dimEntity?"DIMENSION":"",dxfOpts.hatchEntity?"HATCH":""].filter(Boolean).join("/") + " 实体）" : "";
+    toast("已生成 DXF（AutoCAD/中望/LibreCAD 可打开）"+extra);
   });
   $("stlBtn").addEventListener("click",()=>{
     const [stl,n]=CadCore.toSTL(state,state.docName||"CAD");download((state.docName||"part")+".stl",stl,"model/stl");
@@ -4009,17 +4806,29 @@ ${body}
   const mask=$("modalMask"),jsonArea=$("jsonArea");
   $("importBtn").addEventListener("click",()=>{jsonArea.value=JSON.stringify(currentSpec(),null,2);mask.classList.add("show");});
   $("modalClose").addEventListener("click",()=>mask.classList.remove("show"));
+  // 载入结果的提示文案：修正过非法字段时必须说出来。
+  // 「静默修正」和「静默产出坏文件」一样糟 —— 用户得知道「我给的图和你看到的不一样」。
+  function loadToast(r,ok){
+    if(r&&r.fixed){
+      const kinds=[...new Set(r.bad)].slice(0,4).join("/");
+      return `${ok}（修正了 ${r.fixed} 个非法数值：${kinds}）`;
+    }
+    return ok;
+  }
   $("modalLoad").addEventListener("click",()=>{
-    try{const sp=JSON.parse(jsonArea.value);loadSpec(sp);mask.classList.remove("show");toast("已载入 spec");}
+    try{const sp=JSON.parse(jsonArea.value);const r=loadSpec(sp);mask.classList.remove("show");toast(loadToast(r,"已载入 spec"));}
     catch(e){toast("JSON 解析失败："+e.message);}
   });
   $("fileInput").addEventListener("change",e=>{
     const f=e.target.files[0];if(!f)return;const r=new FileReader();
-    r.onload=()=>{try{loadSpec(JSON.parse(r.result));toast("已导入 "+f.name);}catch(err){toast("解析失败");}};
+    r.onload=()=>{try{const r2=loadSpec(JSON.parse(r.result));toast(loadToast(r2,"已导入 "+f.name));}catch(err){toast("解析失败");}};
     r.readAsText(f);
   });
   function loadSpec(sp){
     state.docName=sp.name||"未命名图纸";state.units=sp.units||"mm";state.titleBlock=!!sp.title_block;
+    // 明细栏 / 件号球标只在有图框时才有意义 —— 图框是它们的载体，所以这里跟着 title_block 走。
+    state.bomTable=!!sp.title_block&&!!sp.bom_table;
+    state.balloons=!!sp.title_block&&!!sp.balloons;
     state.explode=+sp.explode||0;
     // 标题栏内容 / 图层开关（旧 spec 没有这两个字段时回落到默认值）
     const tb=defaultTb();
@@ -4029,33 +4838,65 @@ ${body}
     if(sp.hidden&&typeof sp.hidden==="object")for(const k in sp.hidden)if(sp.hidden[k])state.hidden[k]=true;
     state.views=!!sp.views;
     state.iso=!!sp.iso;
-    state.parts=(sp.parts||[]).map(p=>{
-      const np=defaultPart(p.type||"flange");
-      // 只覆盖 spec 中真正给出的字段，避免把默认值写成 undefined
-      for(const k in p){
-        const v=p[k];
-        if(v===undefined||v===null||k==="type"||k==="_id")continue;
-        if(k==="holes"){np.holes=(Array.isArray(v)?v:[]).map(o=>({cx:+o.cx||0,cy:+o.cy||0,r:+o.r||0}));continue;}
-        // 自由图形的图元数组：过滤掉没有 kind 的脏数据，否则渲染时会静默画不出东西
-        if(k==="geom"){np.geom=(Array.isArray(v)?v:[]).filter(o=>o&&typeof o==="object"&&o.kind);continue;}
-        if(k==="out2d"){np.out2d=v!==false;continue;}
-        if(k==="out3d"){np.out3d=v===true;continue;}
-        if(k==="autoDim"){np.autoDim=v!==false;continue;}
-        if(k==="qty"){np.qty=Math.max(1,Math.round(+v||1));continue;}
-        if(k==="rot"){np.rot=+v||0;continue;}
-        if(k==="_name"){np._name=String(v);continue;}
-        if(k==="B"){np.thick=+v||np.thick;continue;}   // 兼容 specFromState 的 bearing B 字段
-        if(k==="title_block")continue;
-        np[k]=v;
-      }
-      if(!(np.thick>0))np.thick=12;
-      if(!(np.qty>=1))np.qty=1;
-      return np;
-    });
+    // 本次载入修正了几个非法字段（第十四轮 D15）。返回给调用方，用于给用户一个明确交代 ——
+    // 静默修正和静默产出坏文件一样糟：用户必须知道「我给的图和你看到的不一样」。
+    // 第十四轮 P3：累计工作交给 partFromSpec（它与「我的零件」库共用），
+    // 这里只负责把结果交出去。原来写的是 `let fixed=0; const bad=[]` 再回头赋值，
+    // 重构后 `bad=tally.bad` 变成了「给 const 赋值」→ TypeError，
+    // 而且因为 loadSpec 已经把 state 改完了才抛，表现是「图变了但提示说 JSON 解析失败」。
+    const tally={fixed:0,bad:[]};
+    state.parts=(sp.parts||[]).map(p=>partFromSpec(p,tally));
     setSel(state.parts[0]?[state.parts[0]._id]:[]);
     syncHeader();
     render();mask.classList.remove("show");
     commit();
+    return {fixed:tally.fixed,bad:tally.bad};
+  }
+  // spec 片段 → 零件对象。**「我的零件」库与 loadSpec 共用这一份**：
+  // 库自己另写一套的话，同一个零件「从 JSON 导入」和「从库插入」会得到不同结果。
+  // tally 用来累计「修正了几个非法字段」，由调用方决定怎么告诉用户。
+  function partFromSpec(p,tally){
+    const T=tally||{fixed:0,bad:[]};
+    const type=(p&&p.type)||"flange";
+    const np=defaultPart(type);
+    const defs=numDefaults(type);
+    // 只覆盖 spec 中真正给出的字段，避免把默认值写成 undefined
+    for(const k in p){
+      const v=p[k];
+      if(v===undefined||v===null||k==="type"||k==="_id"||k==="title_block")continue;
+      if(k==="holes"){
+        // 半径 ≤ 0 的孔没有几何意义：0 半径圆会产出 64 个重合点的折线，
+        // 在 DXF 里是一条空实体。直接丢掉比留着好。
+        const arr=(Array.isArray(v)?v:[]).map(o=>({cx:+o.cx||0,cy:+o.cy||0,r:+o.r||0}));
+        const keep=arr.filter(o=>o.r>0);
+        if(keep.length!==arr.length){T.fixed+=arr.length-keep.length;T.bad.push("孔半径");}
+        np.holes=keep;continue;
+      }
+      // 自由图形的图元数组：过滤掉没有 kind 的脏数据，否则渲染时会静默画不出东西。
+      // 坐标的合法性不在这里逐点查 —— 出口的 primFinite 会统一拦住退化 / 非有限图元。
+      if(k==="geom"){np.geom=(Array.isArray(v)?v:[]).filter(o=>o&&typeof o==="object"&&o.kind);continue;}
+      if(k==="out2d"){np.out2d=v!==false;continue;}
+      if(k==="out3d"){np.out3d=v===true;continue;}
+      if(k==="autoDim"){np.autoDim=v!==false;continue;}
+      if(k==="qty"){np.qty=Math.max(1,Math.round(+v||1));continue;}
+      if(k==="_name"){np._name=String(v);continue;}
+      // 标注样式 / 镜像方向：枚举值，写错就回落合法值，否则几何分支会走到意外的路上
+      if(k==="style"){np.style=DIM_STYLES.indexOf(v)>=0?v:"linear";if(np.style!==v){T.fixed++;T.bad.push("标注样式");}continue;}
+      if(k==="mirror"){np.mirror=(v==="x"||v==="y")?v:"";if(np.mirror!==v){T.fixed++;T.bad.push("镜像方向");}continue;}
+      if(k==="text"){np.text=(v==null)?"":String(v);continue;}
+      // ★ 几何数值：这是 D15 的核心。非数 / 越界 / 该取整的都在这里被修正，
+      //   绝不允许 NaN 穿到 partToPrimitives 里去。
+      if(NUM_KEYS.has(k)){
+        const r=sanitizeNum(k,v,defs[k]);
+        if(r.fixed){T.fixed++;T.bad.push(k);}
+        if(k==="B"){np.thick=r.value;continue;}   // 兼容 specFromState 的 bearing B 字段
+        np[k]=r.value;continue;
+      }
+      np[k]=v;
+    }
+    if(!(np.thick>0))np.thick=12;
+    if(!(np.qty>=1))np.qty=1;
+    return np;
   }
   // 把 state 的文档级字段同步回顶部控件
   function syncHeader(){
@@ -4069,6 +4910,7 @@ ${body}
   // ---------- 撤销 / 重做 ----------
   let hist=[],hi=-1,histTimer=null;
   const snapshot=()=>JSON.stringify({docName:state.docName,units:state.units,titleBlock:state.titleBlock,
+    bomTable:!!state.bomTable,balloons:!!state.balloons,
     explode:state.explode,tb:state.tb||{},hidden:state.hidden||{},
     views:!!state.views,iso:!!state.iso,parts:state.parts});
   // 工具栏按钮状态：栈底不可撤销、栈顶不可重做
@@ -4087,6 +4929,7 @@ ${body}
   function restore(s){
     const o=JSON.parse(s);
     state.docName=o.docName;state.units=o.units;state.titleBlock=o.titleBlock;
+    state.bomTable=!!o.bomTable;state.balloons=!!o.balloons;
     state.explode=o.explode;state.parts=o.parts;
     state.tb=o.tb||defaultTb();state.hidden=o.hidden||{};
     state.views=!!o.views;state.iso=!!o.iso;
@@ -4480,7 +5323,12 @@ ${body}
     state.units=newU;commit();render();
     toast(`单位已切换为 ${newU}，几何与标注已换算`);
   });
-  $("titleBlock").addEventListener("change",e=>{state.titleBlock=e.target.checked;commit();draw();});
+  $("titleBlock").addEventListener("change",e=>{
+    state.titleBlock=e.target.checked;
+    // 明细栏 / 件号球标挂在图框上；关掉图框时一并关掉，避免出现「开了却看不见」的假故障
+    if(!state.titleBlock){state.bomTable=false;state.balloons=false;}
+    commit();draw();
+  });
   // 三视图 / 等轴测：三态下拉（无 / 三视图 / 三视图+等轴测），生成的是真实图元，同样进撤销栈
   const viewSel=$("viewSel");
   function syncViewSel(){
@@ -4521,8 +5369,85 @@ ${body}
   $("demoBtn").addEventListener("click",()=>{state=demoState();setSel(state.parts[0]?[state.parts[0]._id]:[]);
     syncHeader();commit();render();toast("已载入示例");});
   $("fitBtn").addEventListener("click",resetView);
+  // ---------- 我的零件（第十四轮 P3）----------
+  // 把当前选中的零件存成模板（localStorage），随时插回图里。
+  // 存的是 partToSpec 的片段 —— 与 spec JSON 同一套字段口径，所以「存了再插回来」
+  // 和「导出再导入」得到的是同一个零件，不会出现两套字段表各自漂移。
+  const MY_PARTS_KEY="cad-my-parts";
+  const MY_PARTS_MAX=60;
+  const MY_NAME_MAX=40;
+  // localStorage 是「用户可以手改、也会跨版本残留」的数据源，读的时候必须逐条校验：
+  // 直接 JSON.parse 之后当数组用，脏数据（null / 字符串 / 缺 spec）会一路流到几何层。
+  function myParts(){
+    let raw=null;
+    try{raw=localStorage.getItem(MY_PARTS_KEY);}catch(e){return [];}
+    if(!raw)return [];
+    let arr=null;
+    try{arr=JSON.parse(raw);}catch(e){return [];}
+    if(!Array.isArray(arr))return [];
+    return arr.filter(o=>o&&typeof o==="object"&&typeof o.name==="string"&&
+        o.spec&&typeof o.spec==="object"&&typeof o.spec.type==="string")
+      .map(o=>({name:String(o.name).slice(0,MY_NAME_MAX),spec:o.spec,t:+o.t||0}))
+      .slice(0,MY_PARTS_MAX);
+  }
+  function writeMyParts(arr){
+    try{localStorage.setItem(MY_PARTS_KEY,JSON.stringify(arr.slice(0,MY_PARTS_MAX)));return true;}
+    catch(e){return false;}          // 配额满 / 隐私模式禁用
+  }
+  // 存当前选中的零件。没选中 / 选中多个都不猜 —— 明确让用户先选一个。
+  function myPartSave(name){
+    const p=state.parts.find(q=>q._id===selIds[0]);
+    if(!p)return {ok:false,why:"请先在图上选中一个零件"};
+    const arr=myParts();
+    const nm=String(name==null?"":name).trim().slice(0,MY_NAME_MAX)||(p._name||TYPE_LABEL[p.type]||"零件");
+    const rec={name:nm,spec:CadCore.partToSpec(p),t:Date.now()};
+    // 同名覆盖：库是「模板」不是「历史记录」，同名堆一堆没有意义
+    const i=arr.findIndex(o=>o.name===nm);
+    if(i>=0)arr[i]=rec;else arr.unshift(rec);
+    if(!writeMyParts(arr))return {ok:false,why:"本地存储不可用（隐私模式或配额已满）"};
+    return {ok:true,name:nm,count:myParts().length};
+  }
+  function myPartInsert(i){
+    const rec=myParts()[i|0];
+    if(!rec)return {ok:false,why:"该零件不存在"};
+    // 走与 loadSpec 完全相同的重建路径：非法字段一样会被修正，不会因为「来自本地库」
+    // 就绕开校验（本地库同样是可被手改的输入）。
+    const np=partFromSpec(rec.spec);
+    state.parts.push(np);setSel([np._id]);commit();render();
+    return {ok:true,name:rec.name,id:np._id};
+  }
+  function myPartRename(i,name){
+    const arr=myParts(),rec=arr[i|0];
+    if(!rec)return {ok:false,why:"该零件不存在"};
+    const nm=String(name==null?"":name).trim().slice(0,MY_NAME_MAX);
+    if(!nm)return {ok:false,why:"名称不能为空"};
+    rec.name=nm;
+    if(!writeMyParts(arr))return {ok:false,why:"本地存储不可用"};
+    return {ok:true,name:nm};
+  }
+  function myPartDelete(i){
+    const arr=myParts();
+    if(!arr[i|0])return {ok:false,why:"该零件不存在"};
+    const [rec]=arr.splice(i|0,1);
+    if(!writeMyParts(arr))return {ok:false,why:"本地存储不可用"};
+    return {ok:true,name:rec.name,count:myParts().length};
+  }
   function renderLib(){
-    const wrap=$("libBody");let h="";
+    const wrap=$("libBody");
+    const mine=myParts();
+    let h=`<div class="lib-cat lib-mine-head">
+      <div class="lib-name">我的零件 <span class="lib-hint">（${mine.length}）</span></div>
+      <button class="btn sm primary" id="mySave" title="把当前选中的零件存成模板（同名覆盖）">存当前选中</button>
+      <span></span></div>`;
+    if(!mine.length){
+      h+=`<div class="lib-empty">还没有自定义零件。<br>在图上选中一个零件（或从下面插入一个再改参数），点「存当前选中」即可。</div>`;
+    } else {
+      h+=mine.map((o,i)=>`<div class="lib-cat">
+        <input class="lib-size my-name" data-i="${i}" value="${esc(o.name)}" title="改名后回车 / 失焦生效">
+        <button class="btn sm primary my-ins" data-i="${i}">插入</button>
+        <button class="btn sm ghost my-del" data-i="${i}">删除</button></div>`).join("");
+    }
+    h+=`<div class="lib-mine-sep">GB 标准件</div>`;
     for(const type of ["bolt","nut","washer","bearing","pin","key"]){
       const sizes=Object.keys(GB[type].sizes);
       h+=`<div class="lib-cat"><div class="lib-name">${GB[type].label}</div>
@@ -4536,6 +5461,37 @@ ${body}
       const p=gbPart(type,sel.value);state.parts.push(p);setSel([p._id]);commit();render();
       toast("已插入 "+p._name);
     }));
+    const sv=wrap.querySelector("#mySave");
+    if(sv)sv.addEventListener("click",()=>{
+      const sel=state.parts.find(q=>q._id===selIds[0]);
+      const def=sel?(sel._name||TYPE_LABEL[sel.type]||"零件"):"";
+      const nm=window.prompt("零件名称",def);
+      if(nm===null)return;                      // 用户取消
+      const r=myPartSave(nm);
+      if(!r.ok){toast(r.why);return;}
+      renderLib();toast(`已存入「我的零件」：${r.name}`);
+    });
+    wrap.querySelectorAll(".my-ins").forEach(b=>b.addEventListener("click",()=>{
+      const r=myPartInsert(+b.dataset.i);
+      if(!r.ok){toast(r.why);return;}
+      renderLib();toast("已插入 "+r.name);
+    }));
+    wrap.querySelectorAll(".my-del").forEach(b=>b.addEventListener("click",()=>{
+      const nm=(myParts()[+b.dataset.i]||{}).name||"";
+      if(!window.confirm(`删除「${nm}」？此操作不可撤销。`))return;
+      const r=myPartDelete(+b.dataset.i);
+      if(!r.ok){toast(r.why);return;}
+      renderLib();toast("已删除 "+r.name);
+    }));
+    wrap.querySelectorAll(".my-name").forEach(el=>{
+      // 改名走 change（回车 / 失焦触发）。重名不拦 —— 库里的名称只是标签，不参与几何。
+      el.addEventListener("change",()=>{
+        const r=myPartRename(+el.dataset.i,el.value);
+        if(!r.ok){toast(r.why);el.value=(myParts()[+el.dataset.i]||{}).name||"";return;}
+        toast("已改名为 "+r.name);
+      });
+      el.addEventListener("keydown",e=>{if(e.key==="Enter")el.blur();});
+    });
   }
   $("libBtn").addEventListener("click",()=>{renderLib();$("libMask").classList.add("show");});
   $("libClose").addEventListener("click",()=>$("libMask").classList.remove("show"));
@@ -4545,6 +5501,14 @@ ${body}
     if(!state.tb)state.tb=defaultTb();
     const tb=state.tb;
     $("tbForm").innerHTML=`
+      <div class="row" style="gap:14px;flex-wrap:wrap">
+        <label class="check"><input type="checkbox" id="tb_frame" ${state.titleBlock?"checked":""}> 图框 + 标题栏</label>
+        <label class="check"><input type="checkbox" id="tb_bom" ${state.bomTable?"checked":""}> 明细栏</label>
+        <label class="check"><input type="checkbox" id="tb_ball" ${state.balloons?"checked":""}> 件号球标</label>
+      </div>
+      <div class="hint" style="margin:-2px 0 8px;font-size:11.5px;color:var(--ink-2)">
+        明细栏贴在标题栏正上方（GB/T 10609.1），序号与件号球标一一对应；两者都需要先开图框。
+      </div>
       <div class="row"><label>图号</label><input type="text" id="tb_no" value="${esc(tb.no)}" placeholder="如 GB-2026-001"></div>
       <div class="row"><label>材料</label><input type="text" id="tb_mat" value="${esc(tb.mat)}" placeholder="如 45 钢"></div>
       <div class="row"><label>比例</label><input type="text" id="tb_scale" value="${esc(tb.scale||"1:1")}" placeholder="1:1"></div>
@@ -4567,48 +5531,26 @@ ${body}
     state.tb.scale=$("tb_scale").value.trim()||"1:1";
     state.tb.by=$("tb_by").value.trim();
     state.tb.date=$("tb_date").value.trim()||today();
+    state.titleBlock=$("tb_frame").checked;
+    // 明细栏 / 件号球标没有图框就没有载体，关掉图框时一并关掉，避免出现
+    // 「开了明细栏却什么都看不到」这种看起来像坏了的状态。
+    state.bomTable=state.titleBlock&&$("tb_bom").checked;
+    state.balloons=state.titleBlock&&$("tb_ball").checked;
+    $("titleBlock").checked=state.titleBlock;
     $("tbMask").classList.remove("show");
-    commit();draw();toast("标题栏已更新");
+    commit();draw();
+    const bits=[];
+    if(state.titleBlock)bits.push("图框+标题栏");
+    if(state.bomTable)bits.push("明细栏");
+    if(state.balloons)bits.push("件号球标");
+    toast(bits.length?"已更新："+bits.join(" / "):"已关闭图框");
   });
 
   // ---------- 物料清单 BOM + 质量估算 ----------
-  function partSpec(p){
-    const t=p.type;
-    if(t==="flange")return `Ø${p.od} ID${p.id} ×${p.nBolts}`;
-    if(t==="gear")return `m${p.module} z${p.teeth}`;
-    if(t==="plate")return `${p.w}×${p.h}${(+p.filletR||0)>0?` R${p.filletR}`:""}`;
-    if(t==="bracket")return `${p.w}×${p.h}`;
-    if(t==="shaft")return `Ø${(2*p.r).toFixed(0)} kw${p.kw}`;
-    if(t==="tube")return `Ø${p.od}/Ø${p.id}`;
-    if(t==="cone")return `R${p.r} h${p.thick}`;
-    if(t==="nut")return `s${p.s} d${p.d}`;
-    if(t==="bolt")return `M${p.d} ×${p.l}`;
-    if(t==="bearing")return `${p.d}×${p.D}×${p.thick}`;
-    if(t==="pin")return `Ø${p.d} ×${p.l}`;
-    if(t==="key")return `${p.w}×${p.h}`;
-    if(t==="dim"){const st=p.style||"linear";
-      if(st==="radius")return `R${p.r}`;
-      if(st==="diameter")return `Ø${r4(2*(+p.r||0))}`;
-      if(st==="angle")return `${r4((+p.a2||0)-(+p.a1||0))}°`;
-      return `${p.len}`;}
-    if(t==="geom"){
-      const g=p.geom||[];const n={};
-      g.forEach(q=>{n[q.kind]=(n[q.kind]||0)+1;});
-      const order=["line","polyline","circle","arc","point","text"];
-      return `${g.length} 图元`+(g.length?"（"+order.filter(k=>n[k]).map(k=>`${k}×${n[k]}`).join(" ")+"）":"");
-    }
-    return "";
-  }
-  // 单件材料密度：零件自选材料优先，否则用 BOM 面板的默认材料
-  function partDensity(p,fallback){
-    const m=+p.mat;
-    return (isFinite(m)&&m>0)?m:fallback;
-  }
-  // 手动标注不是实体，没有体积 / 质量，BOM 里必须跳过。
-  // 自由图形（DXF 导入）同理：只有线条，没有实体体积，进 BOM 只会显示「无」。
-  // 注意 data-i 仍要写 state.parts 的真实下标（qty 输入框靠它回写），
-  // 所以显示序号用单独的计数器，不能直接用 forEach 的 i。
-  const isBomPart=p=>p.type!=="dim"&&p.type!=="geom";
+  // partSpec / partDensity / isBomPart 已搬进内核（第十四轮）：
+  // 图纸上的明细栏由内核的 buildPrimitives 生成，必须与弹窗、CSV 共用同一份口径，
+  // 否则「图上 6 件、CSV 里 12 件」这类对不上会很难查。
+  const partSpec=CadCore.partSpec, partDensity=CadCore.partDensity, isBomPart=CadCore.isBomPart;
   function renderBom(){
     const defMat=+$("bomMat").value;
     let rows="",totM=0,seq=0;
@@ -5629,6 +6571,9 @@ ${body}
     primarySel:()=>{const p=primarySel();return p?p._id:null;},
     setSel:ids=>{setSel(ids);render();},
     selectedParts:()=>selectedParts().map(p=>p._id),
+    // 选中集的读 / 写：第十四轮 P3 的「存当前选中」依赖它，测试要能设定选中再断言
+    selIds:()=>selIds.slice(),
+    setSel:ids=>{setSel(ids||[]);render();draw();return selIds.slice();},
     boxMode,
     setBox:v=>{if(boxChk)boxChk.checked=!!v;},
     boxSelState:()=>boxSel?{a:boxSel.a.slice(),b:boxSel.b.slice()}:null,
@@ -5650,11 +6595,52 @@ ${body}
     },
     // ---- 第八轮（P2 交付包）新增钩子 ----
     // DXF 导入 / 导出（往返一致性测试需要拿到 DXF 字符串本身，而不是走下载）
-    toDXF:()=>CadCore.toDXF(state),
+    // 第十四轮 P2：DXF 导出支持两个实体化开关。不传 opts 时用当前 UI 勾选状态 ——
+    // 测试既可以直接传 {dimEntity:true} 断言，也可以断言「默认关闭时与老口径一致」。
+    toDXF:o=>CadCore.toDXF(state,o||dxfOpts),
+    dxfOpts:()=>Object.assign({},dxfOpts),
+    setDxfOpts:o=>{Object.assign(dxfOpts,o||{});
+      dxfOptChk().forEach(([id,key])=>{const el=$(id);if(el)el.checked=!!dxfOpts[key];});
+      return Object.assign({},dxfOpts);},
     toSVG:()=>CadCore.toSVG(state),
     parseDXF:txt=>CadCore.parseDXF(txt),
     dxfToGeomParts:(doc,opts)=>CadCore.dxfToGeomParts(doc,opts||{units:(state&&state.units)||"mm"}),
+    // 第十四轮 P2：G11 的解析器逐个暴露，便于对单条实体做定向断言
+    splinePts:r=>CadCore.splinePts(r),
+    bsplineEval:(c,w,k,d,u)=>CadCore.bsplineEval(c,w,k,d,u),
+    hatchPaths:r=>CadCore.hatchPaths(r),
+    clipInfLine:(p,d,ray,box)=>CadCore.clipInfLine(p,d,ray,box),
+    infLineOf:r=>CadCore.infLineOf(r),
+    solidPts:r=>CadCore.solidPts(r),
+    facePts:r=>CadCore.facePts(r),
+    // G12：实体化导出的两段文本单独可取，便于断言「三件套」是否齐全
+    dimEntityDXF:(p,bn)=>CadCore.dimEntityDXF(p,bn||"*D1"),
+    hatchEntityDXF:p=>CadCore.hatchEntityDXF(p),
     importDXF:(txt,name)=>importDXFText(txt,name||"test.dxf"),
+    // 第十四轮 D15：数值净化 / 图元可用性判据 / loadSpec 都要能单独断言
+    loadSpec:sp=>loadSpec(sp),
+    sanitizeNum:(k,v,d)=>sanitizeNum(k,v,d),
+    numDefaults:t=>numDefaults(t),
+    fieldRule:()=>Object.assign({},FIELD_RULE),
+    primFinite:p=>CadCore.primFinite(p),
+    // 当前 state 里「会被几何层拦掉」的图元数（正常应为 0）—— 用于断言出口闸门有效。
+    //
+    // ⚠ 这里踩过一个坑，写下来免得再犯：原来两处都写成裸的 `primFinite(...)`。
+    // primFinite 是**内核 IIFE 内部**的函数，UI 作用域里根本不存在，于是每次调用都抛
+    // ReferenceError，又被 `catch(e){n++}` 吞掉 —— 「退化图元数」恒等于「零件数」。
+    // 一个永远返回错误数字、却从不报错的校验钩子，比钩子失效危险得多：
+    // 它给出的是「看着像数据」的假数字，会让人得出「这批零件全是退化图元」的结论。
+    // 现在：① 一律走 CadCore.primFinite；② 内部抛错时**直接抛出**，不再伪装成计数。
+    degenerateCount:()=>{
+      let n=0;const errs=[];
+      const walk=a=>{for(const p of a)if(!CadCore.primFinite(p))n++;};
+      for(const p of state.parts){
+        try{walk(CadCore.partToPrimitives(p));}catch(e){errs.push(String((e&&e.message)||e).split("\n")[0]);}
+        try{walk(CadCore.autoDims(p));}catch(e){errs.push(String((e&&e.message)||e).split("\n")[0]);}
+      }
+      if(errs.length)throw new Error("degenerateCount 内部抛错："+errs[0]);
+      return n;
+    },
     dxfReportHTML:()=>($("dxfBody")?$("dxfBody").innerHTML:""),
     // 打印：printSheets / printHTML 都是纯函数，便于断言分幅与比例
     printSheets:opts=>CadCore.printSheets(state,opts),
@@ -5683,6 +6669,32 @@ ${body}
     xformArcs:()=>lastPrims.filter(p=>p.kind==="arc").map(p=>[r4(p.center[0]),r4(p.center[1]),p.a1,p.a2]),
     snapMeasurePoint:(mx,my)=>snapMeasurePoint([mx,my]),
     isBomPart,
+    // ---- 第十四轮 P1：明细栏 / 件号球标 ----
+    bomRows:()=>CadCore.bomRows(state),
+    // 图框开关（标题栏 / 明细栏 / 件号球标）—— 测试要能一次性设定并回读
+    setFrame:o=>{Object.assign(state,o||{});syncHeader();commit();draw();
+      return {titleBlock:!!state.titleBlock,bomTable:!!state.bomTable,balloons:!!state.balloons};},
+    frameState:()=>({titleBlock:!!state.titleBlock,bomTable:!!state.bomTable,balloons:!!state.balloons}),
+    framePrims:()=>lastPrims.filter(p=>p.layer==="Frame"),
+    // 明细栏的列头文字（用于断言「表头行在最下面」这类布局约定）
+    frameTexts:()=>lastPrims.filter(p=>p.layer==="Frame"&&p.kind==="text")
+      .map(p=>({v:String(p.value),x:r4(p.p[0]),y:r4(p.p[1]),h:r4(p.height)})),
+    // 图框布局快照：图框范围 / 标题栏+明细栏上边界 / 球标半径 / 各球标圆心与引线 / 各件包围盒。
+    // 球标那四条约束（在框内 / 在标题栏之上 / 不压别的零件 / 不互压）只能靠它来断言。
+    frameInfo:()=>JSON.parse(JSON.stringify(CadCore.frameInfo)),
+    // ---- 第十四轮 P3：自定义零件库 ----
+    // 库的读写要能单独断言：脏 localStorage 不能穿透到几何层，
+    // 「存了再插回来」必须与「导出再导入」得到同一个零件。
+    partToSpec:p=>CadCore.partToSpec(p),
+    partFromSpec:(sp,tally)=>partFromSpec(sp,tally),
+    myParts:()=>myParts(),
+    myPartSave:name=>myPartSave(name),
+    myPartInsert:i=>myPartInsert(i),
+    myPartRename:(i,name)=>myPartRename(i,name),
+    myPartDelete:i=>myPartDelete(i),
+    renderLib:()=>renderLib(),
+    libHTML:()=>($("libBody")?$("libBody").innerHTML:""),
+    myPartsKey:MY_PARTS_KEY,
     // ---- 第十轮（G7 剖面线 / G8 角度吸附·正交）新增钩子 ----
     HATCH_DEF:CadCore.HATCH_DEF,
     HATCH_TYPES:CadCore.HATCH_TYPES,
