@@ -104,6 +104,17 @@ aside{width:330px;min-width:300px;background:var(--panel);border-right:1px solid
 /* ===================== Part list ===================== */
 .part-list{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px;
   scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+/* 第十二轮：装配摆位工具条 */
+.place-bar{display:flex;align-items:center;gap:3px;flex-wrap:wrap;row-gap:4px;
+  padding:7px 10px;border-top:1px solid var(--line);background:var(--panel-2)}
+.place-bar .pb-label{font-size:11px;color:var(--muted);margin:0 3px 0 1px;flex:none}
+.place-bar .pb-sep{width:1px;height:15px;background:var(--line);margin:0 4px;flex:none}
+.pb{width:26px;height:24px;border:1px solid var(--line);border-radius:6px;background:var(--panel);
+  color:var(--ink-2);font-size:13px;line-height:1;cursor:pointer;display:grid;place-items:center;transition:.12s;flex:none}
+.pb:hover:not(:disabled){border-color:var(--accent);color:var(--accent-ink);background:var(--accent-weak)}
+.pb:disabled{opacity:.34;cursor:default}
+.place-bar .btn.sm{margin-left:2px}
+.place-bar .btn.sm:disabled{opacity:.34;cursor:default}
 .part-list::-webkit-scrollbar,.form-scroll::-webkit-scrollbar{width:9px}
 .part-list::-webkit-scrollbar-thumb,.form-scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:5px;border:2px solid var(--panel)}
 .part-item{position:relative;display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line);
@@ -335,6 +346,26 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <button class="btn sm primary" id="addBtn">+ 添加</button>
     </div>
     <div class="part-list" id="partList"></div>
+    <!-- 第十二轮：装配摆位工具条。对齐 / 贴合 需 ≥2 件，分布 需 ≥3 件，按钮随选择自动禁用 -->
+    <div class="place-bar" id="placeBar" title="基准件 = 右侧参数表单正在编辑的那个零件（选择集末位）。选择集按零件列表顺序归一化，所以「基准件」是列表里靠后的那一个，不是最后点的那一个。">
+      <span class="pb-label">对齐</span>
+      <button class="pb" data-align="left"    title="左对齐：其余件的左边界移到基准件的左边界">⇤</button>
+      <button class="pb" data-align="hcenter" title="水平居中对齐：各件 X 中心重合">↔</button>
+      <button class="pb" data-align="right"   title="右对齐：各件右边界重合">⇥</button>
+      <button class="pb" data-align="top"     title="顶对齐：各件上边界重合">⇞</button>
+      <button class="pb" data-align="vcenter" title="垂直居中对齐：各件 Y 中心重合">↕</button>
+      <button class="pb" data-align="bottom"  title="底对齐：各件下边界重合">⇣</button>
+      <span class="pb-sep"></span>
+      <button class="pb" data-dist="h" title="水平等间距分布（需 ≥3 件）：两端不动，中间各件边到边间隙相等">⇹</button>
+      <button class="pb" data-dist="v" title="垂直等间距分布（需 ≥3 件）">⇳</button>
+      <span class="pb-sep"></span>
+      <button class="pb" data-mate="concentric" title="同心：其余件的中心对齐到基准件中心（螺栓穿进法兰孔）">◎</button>
+      <button class="pb" data-mate="faceX" title="端面贴合：其余件的左端面贴到基准件的右端面上">▣</button>
+      <button class="pb" data-mate="faceY" title="侧面贴合：其余件的下端面贴到基准件的上端面上">▤</button>
+      <span class="pb-sep"></span>
+      <button class="btn sm" data-array="rect" title="把选中零件矩形阵列成网格">▦ 矩形阵列</button>
+      <button class="btn sm" data-array="circ" title="把选中零件绕指定圆心阵列，副本同步旋转">◎ 圆形阵列</button>
+    </div>
     <div class="form-scroll">
       <div class="form" id="partForm"></div>
     </div>
@@ -479,6 +510,19 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <span id="gcodeStat" style="margin-right:auto;color:var(--ink-2);font-size:12px"></span>
       <button class="btn" id="gcodeCopy">复制</button>
       <button class="btn primary" id="gcodeDl">下载 .nc</button>
+    </div>
+  </div>
+</div>
+
+<!-- 零件阵列（第十二轮） -->
+<div class="modal-mask" id="arrMask">
+  <div class="modal">
+    <header><h1>零件阵列</h1><div class="spacer" style="flex:1"></div>
+      <button class="btn sm" id="arrClose">关闭</button></header>
+    <div class="form tight" id="arrForm"></div>
+    <div class="foot">
+      <span id="arrStat" style="margin-right:auto;color:var(--ink-2);font-size:12px"></span>
+      <button class="btn primary" id="arrGo">生成</button>
     </div>
   </div>
 </div>
@@ -2350,13 +2394,30 @@ ${body}
   // ---------- 体积 / 表面积 / SVG ----------
   // 注意必须含 Hidden：漏掉它会掉进 `||"#555"` 兜底，导出的虚线颜色和画布不一致。
   const SVG_COL={Part:"#1f2329",Holes:"#e5484d",Center:"#caa200",Hidden:"#2f9e44",Hatch:"#8a94a6",Dim:"#0d9488",View:"#2563eb",Text:"#c026d3",Frame:"#1f2329"};
-  function geomBBox(prims){
+  // ---------- 图元包围盒：全文件唯一真源 ----------
+  // 这里曾经有三份各写一遍的 bbox（geomBBox / draw2D 内联 / partBBox），三份的 arc 分支
+  // 互相抄错：两份把「角度」当弧度、一份把步长写成 5*D2R 又再乘一次 D2R。
+  // 后果（probe_r12 实测）：DXF 导入的一段 r=50 的半圆弧，SVG 画布被撑成 124×124，
+  // 真值只有 124×74 —— 高度虚高 67%，于是打印分幅、图框尺寸、导出画布一起错；
+  // 而 partBBox 每段 90° 弧要跑 1031 次采样（应为 19），多跑 54 倍。
+  // 三处现在共用这一个函数，新增图元类型只需要在这里加一个分支。
+  function primBBox(prims,keep){
     let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
     const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
-    prims.forEach(p=>{
+    for(const p of prims){
+      if(!p||(keep&&!keep(p)))continue;
       if(p.kind==="line"){acc(p.p1[0],p.p1[1]);acc(p.p2[0],p.p2[1]);}
       else if(p.kind==="circle"){acc(p.center[0]-p.radius,p.center[1]-p.radius);acc(p.center[0]+p.radius,p.center[1]+p.radius);}
-      else if(p.kind==="arc"){for(let a=p.a1;a<=p.a2;a+=5*D2R){acc(p.center[0]+p.radius*Math.cos(a),p.center[1]+p.radius*Math.sin(a));}}
+      // 弧的包围盒必须按角度采样整段弧：只看两个端点在 0→180 这种跨越极值的情况下会漏掉顶点。
+      // a1/a2 的单位是**度**（DXF ARC 的 50/51 组码也是度），步长 5°。
+      else if(p.kind==="arc"){
+        const span=(+p.a2||0)-(+p.a1||0);
+        const N=Math.max(2,Math.ceil(Math.abs(span)/5));
+        for(let i=0;i<=N;i++){
+          const a=((+p.a1||0)+span*i/N)*D2R;
+          acc(p.center[0]+p.radius*Math.cos(a),p.center[1]+p.radius*Math.sin(a));
+        }
+      }
       else if(p.kind==="polyline"){p.points.forEach(pt=>acc(pt[0],pt[1]));}
       else if(p.kind==="point"){acc(p.p[0],p.p[1]);}
       else if(p.kind==="text"){acc(p.p[0],p.p[1]);}
@@ -2366,9 +2427,13 @@ ${body}
       // 剖面线：包围盒只由它的闭环决定（剖面线本身严格在闭环内，不会外扩）。
       // 漏掉这一支会让「只开剖面线、关掉轮廓」时图框 / 打印分幅按空图算，整张图跑偏。
       else if(p.kind==="hatch"){(p.loops||[]).forEach(q=>q.forEach(pt=>acc(pt[0],pt[1])));}
-    });
-    if(minX>maxX){minX=0;maxX=1;minY=0;maxY=1;}
-    return {minX,minY,maxX,maxY};
+    }
+    return minX>maxX?null:{minX,minY,maxX,maxY};
+  }
+  function geomBBox(prims){
+    const b=primBBox(prims);
+    if(!b)return {minX:0,minY:0,maxX:1,maxY:1};
+    return b;
   }
   function facetVolume(tris){
     let v=0;
@@ -3050,6 +3115,7 @@ ${body}
     LINE_TYPES,LAYER_LTYPE,ltOf,ltPattern,dashOf,ltypeTableDXF,dropCoincident,dedupeSegs,
     // 第八轮（P2 交付包）新增
     parseDXF,dxfToGeomParts,dxfPairs,mapDXFLayer,scalePrim,movePrim,geomBBoxLocal,compactGeom,
+    primBBox,partCenter,
     PAPER,printSheets,printHTML,sheetSVG,MEAS_MODES,measureGeom,pickCircle,pickLoop,loopProps,
     // 第十轮（G7 剖面线 / G8 角度吸附）
     HATCH_DEF,HATCH_TYPES,hatchLines,hatchLoopsOf,HATCH_LAYERS,snapAngle,
@@ -3242,6 +3308,7 @@ ${body}
       partList.appendChild(el);
     });
     renderForm();
+    updatePlaceUI();
     draw();
   }
 
@@ -3702,24 +3769,10 @@ ${body}
     const prims=CadCore.buildPrimitives(state);
     lastPrims=prims;
     if(prims.length===0){statHint.textContent="没有可见图元";updateLayerUI(null,prims);return;}
-    // bbox
-    let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
-    const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
-    prims.forEach(p=>{
-      if(p.kind==="line"){acc(...p.p1);acc(...p.p2);}
-      else if(p.kind==="circle"){acc(p.center[0]-p.radius,p.center[1]-p.radius);acc(p.center[0]+p.radius,p.center[1]+p.radius);}
-      else if(p.kind==="arc"){for(let a=p.a1;a<=p.a2;a+=5){acc(p.center[0]+p.radius*Math.cos(a*D2R),p.center[1]+p.radius*Math.sin(a*D2R));}}
-      else if(p.kind==="polyline"){p.points.forEach(pt=>acc(...pt));}
-      else if(p.kind==="point"){acc(...p.p);}
-      else if(p.kind==="text"){acc(p.p[0],p.p[1]);}
-      else if(p.kind==="dim"){const g=CadCore.dimGeom(p);
-        for(const [a,b] of g.lines){acc(a[0],a[1]);acc(b[0],b[1]);}
-        acc(g.text.p[0],g.text.p[1]);
-      }
-      // 剖面线：包围盒由它的闭环决定（与 geomBBox 保持同一套判据，
-      // 否则「适应窗口」和「打印分幅」会按两个不同的范围算，画面与纸面对不上）
-      else if(p.kind==="hatch"){(p.loops||[]).forEach(q=>q.forEach(pt=>acc(pt[0],pt[1])));}
-    });
+    // bbox：走 CadCore.primBBox（唯一真源）。曾经这里内联抄了一份，
+    // 与 geomBBox / partBBox 三份各写一遍，arc 分支互相抄错过。
+    const bb=CadCore.primBBox(prims);
+    const minX=bb.minX,minY=bb.minY,maxX=bb.maxX,maxY=bb.maxY;
     const pad=20,bw=Math.max(maxX-minX,1),bh=Math.max(maxY-minY,1);
     if(view2d.auto){
       view2d.k=Math.min((W-2*pad)/bw,(H-2*pad)/bh);
@@ -4055,6 +4108,7 @@ ${body}
     if(idx<0||idx>=state.parts.length)return null;
     const p=state.parts[idx];
     const c=JSON.parse(JSON.stringify(p));c._id=UID();
+    c.qty=1;                                  // 同 D14：副本是新的 BOM 行，件数从 1 起算
     c._name=(p._name||TYPE_LABEL[p.type])+" 副本";
     if(c.type==="plate"||c.type==="bracket"){c.x=(+c.x||0)+20;c.y=(+c.y||0)+20;}
     else{c.cx=(+c.cx||0)+20;c.cy=(+c.cy||0)+20;}
@@ -4106,6 +4160,258 @@ ${body}
   function duplicateSelected(){
     const i=selectedIndex();if(i<0){toast("先选中一个零件");return;}
     clonePart(i);commit();render();toast("已复制零件");
+  }
+
+  /* ================================================================
+     第十二轮（G9 对齐与分布 / G10 零件阵列 / G11 装配贴合）
+     ---------------------------------------------------------------
+     盘点结论（probe_r12）：改到第十一轮为止，全文「分布」「同心」「贴合」命中 0 次，
+     也没有任何对齐按钮。把 6 个螺栓摆到法兰的螺栓圆上只能一个一个拖 —— 6 次操作，
+     而且**做不到精确等分**（拖到哪算哪，角度差 1° 就装不上）。
+     这三组能力正是常规 CAD 的基本功，也是本项目「参数化零件生成」路线下
+     唯一还缺的装配侧环节。
+     基准件沿用既有约定：**主选中项（选择集末位）**，与 AutoCAD「最后拾取的对象」一致。
+     ================================================================ */
+  const ALIGN_MODES={
+    left:  {axis:"x",lab:"左对齐",  key:"minX",delta:(b,t)=>b.minX-t.minX},
+    hcenter:{axis:"x",lab:"水平居中",key:"midX",delta:(b,t)=>(b.minX+b.maxX)/2-(t.minX+t.maxX)/2},
+    right: {axis:"x",lab:"右对齐",  key:"maxX",delta:(b,t)=>b.maxX-t.maxX},
+    top:   {axis:"y",lab:"顶对齐",  key:"maxY",delta:(b,t)=>b.maxY-t.maxY},
+    vcenter:{axis:"y",lab:"垂直居中",key:"midY",delta:(b,t)=>(b.minY+b.maxY)/2-(t.minY+t.maxY)/2},
+    bottom:{axis:"y",lab:"底对齐",  key:"minY",delta:(b,t)=>b.minY-t.minY},
+  };
+  // 摆位用的包围盒必须来自「未爆炸、且与当前标签页无关」的图元。两个验收缺陷都出在这：
+  //   D12  partBBox 读的是 lastPrims —— 2D 画布「最后一次绘制」的产物，切到 3D 页
+  //        draw3D 会把它清成空数组，于是每个零件的包围盒都是 null，摆位静默失效，
+  //        而工具条按钮的 disabled 还全是 false（点了没反应，也不知道为什么）。
+  //   D11  lastPrims 里的图元带 explode 位移，而 explode 的基准是「全体零件质心」——
+  //        零件一动质心就动，按爆炸后位置算出的增量是自相矛盾的。
+  //        实测 explode=0.8 两块 100×60 板左对齐后，左边界 424 vs 136，差 288。
+  // 所以这里按 explode=0 现场重建一次图元。摆位是手动触发的低频操作，
+  // 重建一次的代价远小于算错一次；而且这样 align 是幂等的 —— 再做一次不会再动。
+  function placePrims(){
+    return CadCore.buildPrimitives(Object.assign({},state,{explode:0}));
+  }
+  // 参与摆位的零件：优先取「实体」包围盒（排除中心线 / 剖面线 / 标注这些派生图层，
+  // 否则中心线外伸 6 会让板件每边凭空多 6）。
+  // D13：手动标注（dim）的图元只落在 Dim 层，被实体口径排除后包围盒恒为 null，
+  // 于是被当成「没有实体」过滤掉 —— 标注永远无法参与摆位，而「把标注线对齐到
+  // 零件边缘」是很常见的操作。这里回退到全图层包围盒：标注线本身就是它的实体。
+  function placeTargets(){
+    const prims=placePrims();
+    return selectedParts().map(p=>{
+      const bb=CadCore.primBBox(prims,q=>q._pid===p._id&&!ANN_LAYERS[q.layer])
+            ||CadCore.primBBox(prims,q=>q._pid===p._id);
+      return bb?{p,bb}:null;
+    }).filter(Boolean);
+  }
+  // 选了够多件、却一件都算不出包围盒时的报错。原来统一说「至少选中 2 个零件」，
+  // 用户明明选了 3 个却看到这句话，只会以为软件坏了。
+  const NO_GEOM="选中的零件都没有可摆位的 2D 几何（3D 专用件不参与 2D 摆位）";
+  function alignParts(mode){
+    const M=ALIGN_MODES[mode];
+    if(!M)return {ok:false,why:"未知对齐方式"};
+    if(selCount()<2)return {ok:false,why:"至少选中 2 个零件才能对齐"};
+    const ts=placeTargets();
+    if(ts.length<2)return {ok:false,why:NO_GEOM};
+    const base=primarySel();
+    const bt=ts.find(o=>o.p===base)||ts[ts.length-1];
+    const plan=[];
+    for(const o of ts){
+      if(o===bt)continue;
+      const k=posKeys(o.p);
+      const cur=+o.p[k[0]]||0, cur2=+o.p[k[1]]||0;
+      const d=M.delta(bt.bb,o.bb);
+      plan.push({p:o.p,v:M.axis==="x"?[r4(cur+d),cur2]:[cur,r4(cur2+d)]});
+    }
+    if(!plan.length)return {ok:false,why:"没有可移动的零件"};
+    plan.forEach(o=>movePartTo(o.p,o.v[0],o.v[1]));
+    commit();render();
+    return {ok:true,n:plan.length,base:bt.p._name||TYPE_LABEL[bt.p.type]};
+  }
+  // 等间距分布：两端不动，中间各件让相邻「边到边」的间隙相等（AutoCAD 的「间距相等」）。
+  // 至少 3 个 —— 2 个之间没有「中间件」，公式退化成一个恒等式。
+  // 分布方向有两套叫法：UI 按钮写 h/v（horizontal / vertical），几何算法写 x/y。
+  // D10 就是这两套没对上：按钮传 "h"，distributeParts 判 axis==="x"，
+  // "h"!=="x" 直接落到 y 分支 —— **两个按钮都在做垂直分布**，点「水平分布」也不例外。
+  // 在这里归一一次，两套叫法都收下，避免以后再加调用点时又漏一处。
+  const DIST_AXIS={h:"x",x:"x",v:"y",y:"y"};
+  const DIST_LABEL={x:"水平",y:"垂直"};
+  function distributeParts(axis){
+    const ax=DIST_AXIS[axis];
+    if(!ax)return {ok:false,why:`未知分布方向：${axis}`};
+    if(selCount()<3)return {ok:false,why:"至少选中 3 个零件才能分布"};
+    const ts=placeTargets();
+    if(ts.length<3)return {ok:false,why:NO_GEOM};
+    const k=ax==="x"?["minX","maxX"]:["minY","maxY"];
+    const ctr=t=>(t[k[0]]+t[k[1]])/2;
+    const sorted=ts.slice().sort((a,b)=>ctr(a.bb)-ctr(b.bb));
+    const first=sorted[0].bb,last=sorted[sorted.length-1].bb;
+    const span=last[k[1]]-first[k[0]];
+    const total=sorted.reduce((s,o)=>s+(o.bb[k[1]]-o.bb[k[0]]),0);
+    const gap=(span-total)/(sorted.length-1);
+    if(!(gap>-1e9))return {ok:false,why:"分布间距算不出来"};
+    let edge=first[k[1]],moved=0;
+    const plan=[];
+    for(let i=1;i<sorted.length-1;i++){
+      const o=sorted[i], w=o.bb[k[1]]-o.bb[k[0]];
+      const wantEdge=edge+gap;                      // 目标：这一件的起始边
+      const d=wantEdge-o.bb[k[0]];
+      if(Math.abs(d)>1e-9){
+        const kk=posKeys(o.p);
+        plan.push({p:o.p,v:ax==="x"?[r4((+o.p[kk[0]]||0)+d),+o.p[kk[1]]||0]
+                                  :[+o.p[kk[0]]||0,r4((+o.p[kk[1]]||0)+d)]});
+        moved++;
+      }
+      edge=wantEdge+w;
+    }
+    plan.forEach(o=>movePartTo(o.p,o.v[0],o.v[1]));
+    if(moved){commit();render();}
+    return {ok:true,n:moved,gap:r4(gap),axis:ax};
+  }
+  // 装配贴合：以基准件为目标，把其余件「贴」上去。
+  //   concentric 同心   —— 基准点重合（螺栓穿进法兰孔、法兰套进管子）
+  //   faceX 端面贴合    —— 其余件的左端面贴到基准件的右端面上
+  //   faceY 侧面贴合    —— 其余件的下端面贴到基准件的上端面上
+  // 「端面 / 侧面」是几何概念，用包围盒算；
+  // 而「同心」刻意用 partCenter（零件自身原点 / 回转轴）而不是包围盒中心 ——
+  // 螺栓这类**图形不对称**的零件（螺母画在原点、杆伸向一侧）包围盒中心并不在轴线上，
+  // 按包围盒对齐会把螺栓挪到「看起来居中」而不是「轴线对齐」，装不上孔。
+  // 顺带好处：partCenter 来自数据，爆炸视图下包围盒会带偏移而它不会。
+  const MATE_MODES={
+    concentric:{lab:"同心",byCenter:true},
+    faceX:{lab:"端面贴合",delta:(b,t)=>[b.maxX-t.minX,0]},
+    faceY:{lab:"侧面贴合",delta:(b,t)=>[0,b.maxY-t.minY]},
+  };
+  function mateParts(kind){
+    const M=MATE_MODES[kind];
+    if(!M)return {ok:false,why:"未知贴合方式"};
+    if(selCount()<2)return {ok:false,why:"至少选中 2 个零件才能贴合"};
+    const ts=placeTargets();
+    if(ts.length<2)return {ok:false,why:NO_GEOM};
+    const base=primarySel();
+    const bt=ts.find(o=>o.p===base)||ts[ts.length-1];
+    const bc=M.byCenter?CadCore.partCenter(bt.p):null;
+    const plan=[];
+    for(const o of ts){
+      if(o===bt)continue;
+      const k=posKeys(o.p);
+      let d;
+      if(M.byCenter){
+        const tc=CadCore.partCenter(o.p);
+        d=[bc[0]-tc[0],bc[1]-tc[1]];
+      }else d=M.delta(bt.bb,o.bb);
+      plan.push({p:o.p,v:[r4((+o.p[k[0]]||0)+d[0]),r4((+o.p[k[1]]||0)+d[1])]});
+    }
+    plan.forEach(o=>movePartTo(o.p,o.v[0],o.v[1]));
+    commit();render();
+    return {ok:true,n:plan.length};
+  }
+  // 把零件绕 (ox,oy) 转到 ang 弧度：中心走圆周位移，自身 rot 同步增加。
+  // 孔位不用单独处理 —— movePartTo 里的 shiftHoles 已经按中心位移带着走，
+  // 而孔的「相对中心的偏移向量」在数据里本来就保持未旋转的局部系
+  // （xform 会用 p.rot 把它连同轮廓一起转），这也是拖动板件时孔跟随的同一套约定。
+  function rotatePartTo(p,ox,oy,ang){
+    const c=CadCore.partCenter(p);
+    const cos=Math.cos(ang),sin=Math.sin(ang),dx=c[0]-ox,dy=c[1]-oy;
+    const nx=ox+dx*cos-dy*sin, ny=oy+dx*sin+dy*cos;
+    const k=posKeys(p);
+    movePartTo(p,r4((+p[k[0]]||0)+(nx-c[0])),r4((+p[k[1]]||0)+(ny-c[1])));
+    p.rot=(+p.rot||0)+ang/D2R;
+    return p;
+  }
+  // 零件级阵列：把「当前选择集」当成一个整体，在网格 / 圆周上复制。
+  // 走 clonePart 的深拷贝，所以 holes / geom / dim 各字段都是完整副本。
+  const ARRAY_UI={cols:4,rows:3,dx:60,dy:60,n:6,cx:0,cy:0,sector:360};
+  function arrayParts(kind,o){
+    o=Object.assign({},ARRAY_UI,o||{});
+    const src=selectedParts();
+    if(!src.length)return {ok:false,why:"先选中要阵列的零件"};
+    // 阵列要的是「原样的副本」，不能用 clonePart —— 它会把板件额外挪 (+20,+20)
+    // 让复制件看得见，那会让矩形阵列的每一行都错位 20、圆形阵列的副本脱离圆周。
+    // D14：qty 是 BOM 里「这一行的件数」。副本是**新的一行**，数量该从 1 起算，
+    // 否则 qty=4 的螺栓阵列 3 份，BOM 总数会从 4 虚高到 16。
+    const raw=s=>{const c=JSON.parse(JSON.stringify(s));c._id=UID();c.qty=1;return c;};
+    const made=[];
+    if(kind==="rect"){
+      const cols=CadCore.clampRepeat(o.cols),rows=CadCore.clampRepeat(o.rows);
+      const dx=+o.dx||0,dy=+o.dy||0;
+      if((cols*rows-1)*src.length>CadCore.MAX_REPEAT){
+        return {ok:false,why:`阵列件数 ${cols*rows*src.length} 超过上限 ${CadCore.MAX_REPEAT}，请调小列数 / 行数`};
+      }
+      src.forEach(s=>{
+        for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+          if(!i&&!j)continue;
+          const c=raw(s),k=posKeys(c);
+          movePartTo(c,r4((+c[k[0]]||0)+i*dx),r4((+c[k[1]]||0)+j*dy));
+          made.push(c);
+        }
+      });
+    }else{
+      const n=CadCore.clampRepeat(o.n);
+      if((n-1)*src.length>CadCore.MAX_REPEAT){
+        return {ok:false,why:`阵列件数 ${(n-1)*src.length} 超过上限 ${CadCore.MAX_REPEAT}，请调小份数`};
+      }
+      const sec=+o.sector||360,ox=+o.cx||0,oy=+o.cy||0;
+      // 步长分两种情况（与 AutoCAD 极坐标阵列一致）：
+      //   整圆（sector = 360）→ 360/n，最后一件不会绕回起点，否则首尾重叠；
+      //   张角 < 360        → sector/(n−1)，最后一件正好落在张角终点上。
+      const full=Math.abs(sec-360)<1e-9;
+      const step=(full?sec/n:sec/(n-1))*D2R;
+      src.forEach(s=>{
+        for(let i=1;i<n;i++){
+          const c=raw(s);
+          c._name=`${s._name||TYPE_LABEL[s.type]} #${i+1}`;
+          rotatePartTo(c,ox,oy,step*i);
+          made.push(c);
+        }
+      });
+    }
+    if(!made.length)return {ok:false,why:"阵列参数算不出新零件"};
+    state.parts.push(...made);
+    setSel(made.map(q=>q._id));
+    commit();render();
+    return {ok:true,n:made.length};
+  }
+  // 工具条按钮的可用态：对齐 / 贴合要 ≥2 个，分布要 ≥3 个。
+  // 另外（D12）：3D 页里「只出 3D 的件」没有 2D 图元，也就没有包围盒，摆位对它们无意义。
+  // 这种情况直接置灰并写清原因，别让按钮亮着、点了却没反应。
+  // 这里只按 out2d / autoDim 判断，不去重建图元 —— updatePlaceUI 跟着 render() 走，
+  // 每次都 buildPrimitives 太贵。
+  function hasPlaceable(){
+    return selectedParts().some(p=>p.out2d!==false||p.autoDim);
+  }
+  function updatePlaceUI(){
+    const n=selCount(),geo=hasPlaceable();
+    // 原始 title 先存进 dataset，覆盖后还能还原 —— 否则置灰一次，提示就永久被改掉了。
+    const fix=(b,need)=>{
+      if(b.dataset.t0===undefined)b.dataset.t0=b.title||"";
+      b.disabled=n<need||!geo;
+      b.title=(n>=need&&!geo)?NO_GEOM:b.dataset.t0;
+    };
+    document.querySelectorAll("#placeBar [data-align],#placeBar [data-mate]").forEach(b=>fix(b,2));
+    document.querySelectorAll("#placeBar [data-dist]").forEach(b=>fix(b,3));
+    document.querySelectorAll("#placeBar [data-array]").forEach(b=>b.disabled=n<1);
+  }
+  function placeAction(act,val){
+    let r;
+    if(act==="align")r=alignParts(val);
+    else if(act==="dist")r=distributeParts(val);
+    else if(act==="mate")r=mateParts(val);
+    else return null;
+    if(r&&!r.ok)toast(r.why);
+    else if(r){
+      nudgeToastAt=0;
+      // 分布按钮是 h/v，几何算的是 x/y —— 标签统一走归一化后的 r.axis（D10）。
+      const msg=act==="align"?`${ALIGN_MODES[val].lab}：移动 ${r.n} 个零件（基准「${r.base}」）`
+        :act==="dist"?`${DIST_LABEL[r.axis]}等间距分布：移动 ${r.n} 个零件，间距 ${r.gap}`
+        :`${MATE_MODES[val].lab}贴合：移动 ${r.n} 个零件`;
+      // 爆炸视图下按「未爆炸位置」摆位（D11）。这是唯一自洽的口径：
+      // 爆炸偏移是显示用的，跟着质心走，若按爆炸后位置算增量会自相矛盾。
+      toast(state.explode?msg+"（爆炸视图下按未爆炸位置摆位）":msg);
+    }
+    updatePlaceUI();
+    return r;
   }
   window.addEventListener("keydown",e=>{
     const tag=(e.target.tagName||"").toLowerCase();
@@ -4465,6 +4771,57 @@ ${body}
     updateGcodePreview();
   }
   $("gcodeBtn").addEventListener("click",()=>{renderGcodeForm();$("gcodeMask").classList.add("show");});
+  // ---------- 第十二轮：装配摆位工具条 ----------
+  let arrKind="rect";
+  function renderArrForm(){
+    const n=selCount(),U=ARRAY_UI;
+    const cnt=(arrKind==="rect"?(U.cols*U.rows):U.n)*n;
+    $("arrForm").innerHTML=`
+      <div class="row wide-row"><label>阵列方式</label><select id="arKind">
+        <option value="rect"${arrKind==="rect"?" selected":""}>矩形阵列（网格）</option>
+        <option value="circ"${arrKind==="circ"?" selected":""}>圆形阵列（绕圆心，副本同步旋转）</option>
+      </select></div>
+      ${arrKind==="rect"?`
+      <div class="row"><label>列数</label><input type="number" id="arCols" value="${U.cols}" min="1" step="1"></div>
+      <div class="row"><label>行数</label><input type="number" id="arRows" value="${U.rows}" min="1" step="1"></div>
+      <div class="row"><label>列间距 dx</label><input type="number" id="arDx" value="${U.dx}" step="1"></div>
+      <div class="row"><label>行间距 dy</label><input type="number" id="arDy" value="${U.dy}" step="1"></div>`
+      :`
+      <div class="row"><label>份数</label><input type="number" id="arN" value="${U.n}" min="2" step="1"></div>
+      <div class="row"><label>圆心 X</label><input type="number" id="arCx" value="${U.cx}" step="1"></div>
+      <div class="row"><label>圆心 Y</label><input type="number" id="arCy" value="${U.cy}" step="1"></div>
+      <div class="row"><label>张角 °</label><input type="number" id="arSec" value="${U.sector}" step="15"></div>
+      <div class="row wide-row"><label style="color:var(--muted);font-size:11.5px">
+        张角 360 = 整圆均布；小于 360 时首件留在原位、其余在张角内均分。副本会同步旋转自身角度。</label></div>`}
+      <div class="row wide-row"><label style="color:var(--muted);font-size:11.5px">
+        阵列源 = 当前选中的 ${n} 个零件（整体复制）。上限 ${CadCore.MAX_REPEAT} 件。</label></div>`;
+    $("arrStat").textContent=n?`将新增 ${cnt-n} 件（结果共 ${cnt} 件）`:"未选中零件";
+    $("arKind").onchange=e=>{arrKind=e.target.value;renderArrForm();};
+  }
+  function readArrForm(){
+    const g=id=>{const el=$(id);return el?(+el.value||0):undefined;};
+    if(arrKind==="rect")Object.assign(ARRAY_UI,{cols:g("arCols"),rows:g("arRows"),dx:g("arDx"),dy:g("arDy")});
+    else Object.assign(ARRAY_UI,{n:g("arN"),cx:g("arCx"),cy:g("arCy"),sector:g("arSec")});
+  }
+  $("placeBar").addEventListener("click",e=>{
+    const b=e.target.closest("button");if(!b||b.disabled)return;
+    if(b.dataset.align)placeAction("align",b.dataset.align);
+    else if(b.dataset.dist)placeAction("dist",b.dataset.dist);
+    else if(b.dataset.mate)placeAction("mate",b.dataset.mate);
+    else if(b.dataset.array){
+      arrKind=b.dataset.array;
+      renderArrForm();$("arrMask").classList.add("show");
+    }
+  });
+  $("arrClose").addEventListener("click",()=>$("arrMask").classList.remove("show"));
+  $("arrGo").addEventListener("click",()=>{
+    readArrForm();
+    const r=arrayParts(arrKind);
+    if(!r.ok){toast(r.why);return;}
+    $("arrMask").classList.remove("show");
+    toast(`已阵列：新增 ${r.n} 个零件`);
+    updatePlaceUI();
+  });
   $("gcodeClose").addEventListener("click",()=>$("gcodeMask").classList.remove("show"));
   $("gcodeDl").addEventListener("click",()=>{
     if(!gcodeOut||!gcodeOut.code){toast("没有可输出的 G-code");return;}
@@ -4593,21 +4950,14 @@ ${body}
 
   // ---------- 框选（rubber band） ----------
   // 由零件自己的图元（_pid 相同）算出屏幕包围盒，天然带上旋转 / 爆炸位移。
-  function partBBox(pid){
-    let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
-    const acc=(x,y)=>{if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;};
-    for(const p of lastPrims){
-      if(p._pid!==pid)continue;
-      if(p.kind==="line"){acc(p.p1[0],p.p1[1]);acc(p.p2[0],p.p2[1]);}
-      else if(p.kind==="circle"){acc(p.center[0]-p.radius,p.center[1]-p.radius);acc(p.center[0]+p.radius,p.center[1]+p.radius);}
-      else if(p.kind==="arc"){for(let a=p.a1;a<=p.a2;a+=5*D2R){acc(p.center[0]+p.radius*Math.cos(a*D2R),p.center[1]+p.radius*Math.sin(a*D2R));}}
-      else if(p.kind==="polyline"){p.points.forEach(pt=>acc(pt[0],pt[1]));}
-      else if(p.kind==="point"){acc(p.p[0],p.p[1]);}
-      else if(p.kind==="text"){acc(p.p[0],p.p[1]);}
-      else if(p.kind==="dim"){const g=CadCore.dimGeom(p);
-        for(const [a,b] of g.lines){acc(a[0],a[1]);acc(b[0],b[1]);}acc(g.text.p[0],g.text.p[1]);}
-    }
-    return minX>maxX?null:{minX,minY,maxX,maxY};
+  // opt.solidOnly=true 时只算「实体」—— 中心线 / 不可见轮廓 / 剖面线 / 标注都排除。
+  //   框选必须用全图层（AutoCAD 的窗口语义是按可见图形判的，中心线也在图上）；
+  //   而对齐 / 贴合要判断「零件占多大地方」，把中心线算进去会让板件每边凭空多 6。
+  // 两种口径都要，所以做成可选而不是二选一。
+  const ANN_LAYERS={Center:1,Hidden:1,Hatch:1,Dim:1,View:1,Text:1};
+  function partBBox(pid,opt){
+    const solid=opt&&opt.solidOnly;
+    return CadCore.primBBox(lastPrims,p=>p._pid===pid&&!(solid&&ANN_LAYERS[p.layer]));
   }
   // 沿用 AutoCAD 的两种窗口语义：
   //   从左往右拉 → 窗选，零件必须完整落在框内；
@@ -5237,6 +5587,7 @@ ${body}
     dragState:()=>drag,
     ptrCount:()=>ptrs.size,
     undo,redo,
+    commit,commitDebounced,
     histInfo:()=>({len:hist.length,hi}),
     state:()=>state,
     setState:s=>{state=s;},
@@ -5371,8 +5722,35 @@ ${body}
     rotButtons:()=>Array.from(partForm.querySelectorAll("[data-rot],[data-rot-set]"))
       .map(b=>({rel:b.dataset.rot,set:b.dataset.rotSet})),
     clickRot:sel=>{const b=partForm.querySelector(sel);if(!b)return null;b.click();return primarySel()?primarySel().rot:null;},
-    legendLayers:()=>Array.from(legend.querySelectorAll("[data-layer]")).map(e=>e.dataset.layer)
+    legendLayers:()=>Array.from(legend.querySelectorAll("[data-layer]")).map(e=>e.dataset.layer),
+    // ---- 第十二轮（G9 对齐分布 / G10 零件阵列 / G11 装配贴合）----
+    placeModes:()=>({align:Object.keys(ALIGN_MODES),dist:["h","v"],mate:Object.keys(MATE_MODES)}),
+    align:(m)=>alignParts(m),
+    distribute:a=>distributeParts(a),
+    mate:k=>mateParts(k),
+    array:(k,o)=>arrayParts(k,o),
+    arrayUI:()=>Object.assign({},ARRAY_UI),
+    arrayKind:()=>arrKind,
+    rotatePartTo,
+    // 「实体包围盒」口径（排除中心线 / 剖面线 / 标注）—— 对齐类断言要用它
+    partBBoxSolid:pid=>partBBox(pid,{solidOnly:true}),
+    // 摆位真正用的包围盒集合（未爆炸 + 与标签页无关 + dim 回退）—— D11/D12/D13 的取证点
+    placeTargets:()=>placeTargets().map(o=>({id:o.p._id,bb:o.bb})),
+    hasPlaceable,
+    placeUI:()=>({align:placeButtons("[data-align]"),dist:placeButtons("[data-dist]"),
+                  mate:placeButtons("[data-mate]"),array:placeButtons("[data-array]")}),
+    // D8 回归：弧的包围盒必须按角度采样整段弧（只看端点会漏掉跨极值的顶点）
+    primBBox:prims=>CadCore.primBBox(prims),
+    // 阵列弹窗的真实 UI 通路（不只测 arrayParts 这个纯入口）
+    openArray:k=>{arrKind=k;renderArrForm();$("arrMask").classList.add("show");return $("arrMask").classList.contains("show");},
+    setArrField:(id,v)=>{const el=$(id);if(!el)return false;el.value=v;return true;},
+    clickArr:sel=>{const b=$(sel);if(!b)return null;b.click();return $("arrMask").classList.contains("show");},
+    arrFormText:()=>($("arrForm")?$("arrForm").textContent:""),
+    arrStatText:()=>($("arrStat")?$("arrStat").textContent:"")
   };
+  function placeButtons(sel){
+    return Array.from(document.querySelectorAll("#placeBar "+sel)).map(b=>({v:b.dataset.align||b.dataset.dist||b.dataset.mate||b.dataset.array,dis:!!b.disabled}));
+  }
 })();
 </script>
 </body>
