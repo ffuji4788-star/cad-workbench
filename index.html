@@ -848,11 +848,31 @@ const CadCore = (function(){
   //     **例外**：孔贴着轮廓边时中心线会略微出边（真实图纸也是如此），
   //     此时包围盒会跟着大一点点 —— 那是正确行为，不是缺陷。
   // 会变的是「Center 图层的图元条数」，凡按条数写死的断言都要跟着更新。
-  function holeCross(prims,cx,cy,r){
+  // ---------- 中心线外伸量：以 mm 表达的观感常量（第十六轮 D32） ----------
+  // 这两个量（零件中心线 6mm、孔中心线 clamp(r/4, 2, 5)mm）是按**毫米**定的观感常量，
+  // 但它们直接被当成模型常数用。mm 下看不出问题，一换算到 inch 就炸：
+  //   一块 120×60mm 的板换算成 4.724×2.362 inch 之后，中心线外伸量仍是「6」——
+  //   6 inch = 152.4mm，比板本身还长。实测内容包围盒从 132×72mm 变成 424×365mm，
+  //   「适应图幅」算出的 k 从 16.56 掉到 13.23（零件在纸上只剩 0.52 倍），
+  //   而且孔的中心线（外伸 2 inch = 50.8mm）比 3mm 的孔大 16 倍。
+  // 口径：单位换算的语义是「同一张图换一种单位写」——**几何形状必须一模一样**。
+  // 所以这些 mm 常量进模型空间前要除以「1 个模型单位等于多少 mm」（mm=1、inch=25.4）。
+  // 与 D25（漏换算螺距 tap）是同一族：长度量漏换算。区别是 D25 漏在 state 字段上，
+  // D32 漏在**构建图元时写死的常量**上 —— 后者不在 convertUnits 的射程内，
+  // 只能在这一层折算。
+  const CENTER_OV_MM=6, HOLE_OV_MIN_MM=2, HOLE_OV_MAX_MM=5, HOLE_OV_FRAC=0.25;
+  // mm 常量 → 模型单位。uf = UNIT_MM[units]（1 模型单位 = 多少 mm）。
+  // uf=1 时是精确的 `mm/1`，所以 mm 图纸的输出**逐字节不变**（本轮所有既有断言都跑在 mm 上）。
+  const mmToModel=(mm,uf)=>mm/((+uf>0)?+uf:1);
+  function holeCross(prims,cx,cy,r,uf){
     const rr=Math.abs(+r||0);
     if(!(rr>0))return;                              // 半径非正没有中心线可言
     if(!isFinite(cx)||!isFinite(cy))return;         // 坐标非有限：交给出口闸门拦，别在这里造坏图元
-    const ov=Math.max(2,Math.min(5,rr*0.25));       // 外伸量：小孔取下限 2，大孔取上限 5
+    // 外伸量：小孔取下限 2mm、大孔取上限 5mm，中间按 r/4 过渡。
+    // **上下限与 r 的系数都是 mm 口径**，所以整条表达式要按 uf 折进模型单位 ——
+    // 只折算 rr*0.25 而留着 2 / 5 是错的（那正是 inch 下中心线暴涨 25.4 倍的原因）。
+    const ov=Math.max(mmToModel(HOLE_OV_MIN_MM,uf),
+      Math.min(mmToModel(HOLE_OV_MAX_MM,uf),rr*HOLE_OV_FRAC));
     const L=rr+ov;
     prims.push({kind:"line",p1:[cx-L,cy],p2:[cx+L,cy],layer:"Center"});
     prims.push({kind:"line",p1:[cx,cy-L],p2:[cx,cy+L],layer:"Center"});
@@ -873,11 +893,15 @@ const CadCore = (function(){
     prims.push({kind:"arc",center:[cx,cy],radius:R,
       a1:THREAD_ARC.a1,a2:THREAD_ARC.a2,layer:"Thread",thin:true});
   }
-  function partToPrimitives(part){
+  // uf = UNIT_MM[units]（1 模型单位 = 多少 mm）。默认 1 = mm，既有调用点行为不变。
+  // 它只影响**以 mm 表达的观感常量**（中心线外伸量），不影响任何真实几何尺寸 ——
+  // 真实尺寸的单位换算由 convertUnits 在 state 层完成（D25 / D27）。
+  function partToPrimitives(part,uf){
     const t = part.type;
     const layer = part.layer || "Part";
     const holeLayer = part.holeLayer || "Holes";
     const prims = [];
+    const OV=mmToModel(CENTER_OV_MM,uf);            // 零件中心线外伸量（mm → 模型单位）
     const P = (x,y)=>({kind:"point",p:[x,y],layer:"Part"});
     if(t==="plate"){
       const x=+part.x,y=+part.y,w=+part.w,h=+part.h;
@@ -906,10 +930,10 @@ const CadCore = (function(){
         threadArc(prims,+o.cx,+o.cy,+o.r,o.tap);
         // G14：每个孔自己的十字中心线。有螺纹时按**大径**外伸，
         // 否则中心线会插进牙底细实线里，图上看着像被截断。
-        holeCross(prims,+o.cx,+o.cy,threadMajorR(o.r,o.tap)||+o.r);
+        holeCross(prims,+o.cx,+o.cy,threadMajorR(o.r,o.tap)||+o.r,uf);
       });
-      prims.push({kind:"line",p1:[x-6,y+h/2],p2:[x+w+6,y+h/2],layer:"Center"});
-      prims.push({kind:"line",p1:[x+w/2,y-6],p2:[x+w/2,y+h+6],layer:"Center"});
+      prims.push({kind:"line",p1:[x-OV,y+h/2],p2:[x+w+OV,y+h/2],layer:"Center"});
+      prims.push({kind:"line",p1:[x+w/2,y-OV],p2:[x+w/2,y+h+OV],layer:"Center"});
     } else if(t==="flange"){
       const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0),bc=+part.boltCircle,br=+part.boltR,n=clampRepeat(part.nBolts);
       prims.push({kind:"circle",center:[cx,cy],radius:od/2,layer});
@@ -918,7 +942,7 @@ const CadCore = (function(){
       for(let i=0;i<n;i++){const a=2*Math.PI*i/n;
         const bx=cx+(bc/2)*Math.cos(a), by=cy+(bc/2)*Math.sin(a);
         prims.push({kind:"circle",center:[bx,by],radius:br,layer:holeLayer});
-        holeCross(prims,bx,by,br);                   // G14：螺栓孔各自一个十字
+        holeCross(prims,bx,by,br,uf);                // G14：螺栓孔各自一个十字
       }
     } else if(t==="gear"){
       const cx=+part.cx,cy=+part.cy,m=+part.module,z=clampRepeat(part.teeth),hr=+(part.holeR||0);
@@ -930,7 +954,7 @@ const CadCore = (function(){
         pts.push([cx+root*Math.cos(a0+step*0.75),cy+root*Math.sin(a0+step*0.75)]);}
       prims.push({kind:"polyline",points:pts,closed:true,layer});
       if(hr>0){prims.push({kind:"circle",center:[cx,cy],radius:hr,layer:holeLayer});
-        holeCross(prims,cx,cy,hr);}                  // G14：中心孔的十字
+        holeCross(prims,cx,cy,hr,uf);}               // G14：中心孔的十字
       prims.push({kind:"circle",center:[cx,cy],radius:pitch,layer:"Center"});
     } else if(t==="bracket"){
       const x=+part.x,y=+part.y,w=+part.w,h=+part.h,th=+(part.t||Math.min(w,h)*0.2);
@@ -939,31 +963,31 @@ const CadCore = (function(){
       (part.holes||[]).forEach(o=>{
         prims.push({kind:"circle",center:[+o.cx,+o.cy],radius:+o.r,layer:holeLayer});
         threadArc(prims,+o.cx,+o.cy,+o.r,o.tap);      // G18：牙底细实线 3/4 圈
-        holeCross(prims,+o.cx,+o.cy,threadMajorR(o.r,o.tap)||+o.r);   // G14：孔十字中心线
+        holeCross(prims,+o.cx,+o.cy,threadMajorR(o.r,o.tap)||+o.r,uf);   // G14：孔十字中心线
       });
     } else if(t==="tube"){
       const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0);
       prims.push({kind:"circle",center:[cx,cy],radius:od/2,layer});
       if(idd>0) prims.push({kind:"circle",center:[cx,cy],radius:idd/2,layer:holeLayer});
-      prims.push({kind:"line",p1:[cx-od/2-6,cy],p2:[cx+od/2+6,cy],layer:"Center"});
-      prims.push({kind:"line",p1:[cx,cy-od/2-6],p2:[cx,cy+od/2+6],layer:"Center"});
+      prims.push({kind:"line",p1:[cx-od/2-OV,cy],p2:[cx+od/2+OV,cy],layer:"Center"});
+      prims.push({kind:"line",p1:[cx,cy-od/2-OV],p2:[cx,cy+od/2+OV],layer:"Center"});
     } else if(t==="shaft"){
       const cx=+part.cx,cy=+part.cy,r=+part.r,kw=+part.kw,kd=+part.kd;
       prims.push({kind:"polyline",points:shaftContour(cx,cy,r,kw,kd),closed:true,layer});
-      prims.push({kind:"line",p1:[cx-r-6,cy],p2:[cx+r+6,cy],layer:"Center"});
-      prims.push({kind:"line",p1:[cx,cy-r-6],p2:[cx,cy+r+6],layer:"Center"});
+      prims.push({kind:"line",p1:[cx-r-OV,cy],p2:[cx+r+OV,cy],layer:"Center"});
+      prims.push({kind:"line",p1:[cx,cy-r-OV],p2:[cx,cy+r+OV],layer:"Center"});
     } else if(t==="nut"){
       const cx=+part.cx,cy=+part.cy,s=+part.s,d=+part.d;
       const R=s/Math.sqrt(3);
       prims.push({kind:"polyline",points:hexPoly(cx,cy,R),closed:true,layer});
       prims.push({kind:"circle",center:[cx,cy],radius:d/2,layer:holeLayer});
-      prims.push({kind:"line",p1:[cx-R-6,cy],p2:[cx+R+6,cy],layer:"Center"});
+      prims.push({kind:"line",p1:[cx-R-OV,cy],p2:[cx+R+OV,cy],layer:"Center"});
     } else if(t==="bolt"){
       const cx=+part.cx,cy=+part.cy,s=+part.s,k=+part.k,d=+part.d,l=+part.l;
       const hh=k,hw=s*0.82;
       prims.push({kind:"polyline",points:[[cx,cy-hw/2],[cx+hh,cy-hw/2],[cx+hh,cy+hw/2],[cx,cy+hw/2],[cx,cy-hw/2]],closed:true,layer});
       prims.push({kind:"polyline",points:[[cx+hh,cy-d/2],[cx+hh+l,cy-d/2],[cx+hh+l,cy+d/2],[cx+hh,cy+d/2],[cx+hh,cy-d/2]],closed:true,layer});
-      prims.push({kind:"line",p1:[cx-6,cy],p2:[cx+hh+l+6,cy],layer:"Center"});
+      prims.push({kind:"line",p1:[cx-OV,cy],p2:[cx+hh+l+OV,cy],layer:"Center"});
     } else if(t==="bearing"){
       const cx=+part.cx,cy=+part.cy,d=+part.d,D=+part.D;
       const Ro=D/2,Ri=d/2,rball=(Ro-Ri)/4,Rc=(Ro+Ri)/4;
@@ -977,11 +1001,11 @@ const CadCore = (function(){
       const nB=(rball>0)?Math.max(6,Math.min(MAX_REPEAT,Math.round(Math.PI*Rc/rball))):0;
       for(let i=0;i<nB;i++){const a=2*Math.PI*i/nB;
         prims.push({kind:"circle",center:[cx+Rc*Math.cos(a),cy+Rc*Math.sin(a)],radius:rball,layer:holeLayer});}
-      prims.push({kind:"line",p1:[cx-Ro-6,cy],p2:[cx+Ro+6,cy],layer:"Center"});
+      prims.push({kind:"line",p1:[cx-Ro-OV,cy],p2:[cx+Ro+OV,cy],layer:"Center"});
     } else if(t==="pin"){
       const cx=+part.cx,cy=+part.cy,d=+part.d,l=+part.l,r1=d/2,r2=r1+l/50;
       prims.push({kind:"polyline",points:[[cx-l/2,cy-r1],[cx+l/2,cy-r2],[cx+l/2,cy+r2],[cx-l/2,cy+r1],[cx-l/2,cy-r1]],closed:true,layer});
-      prims.push({kind:"line",p1:[cx-l/2-6,cy],p2:[cx+l/2+6,cy],layer:"Center"});
+      prims.push({kind:"line",p1:[cx-l/2-OV,cy],p2:[cx+l/2+OV,cy],layer:"Center"});
     } else if(t==="dim"){
       // 手动标注：以「零件」的身份存在，于是自动获得选择 / 多选 / 拖动 / 方向键微调 /
       // 撤销重做 / DXF / SVG / 图层开关，无需为它单开一套数据通道。
@@ -1248,6 +1272,10 @@ const CadCore = (function(){
   function buildPrimitives(state){
     const ex=state.explode||0;
     const parts=state.parts;
+    // 第十六轮 D32：把「当前单位」传下去，供 partToPrimitives 折算**以 mm 表达的观感常量**
+    // （中心线外伸量）。不传的话 inch 图纸上中心线会按 mm 数值外伸 —— 见 CENTER_OV_MM 的注释。
+    // mm 图纸 uf=1，折算恒等，输出逐字节不变。
+    const uf=UNIT_MM[state.units]||1;
     let cx=0,cy=0,n=0;
     parts.forEach(p=>{if(p.out2d!==false||p.out3d===true){const c=partCenter(p);cx+=c[0];cy+=c[1];n++;}});
     const cenx=n?cx/n:0,ceny=n?cy/n:0;
@@ -1257,7 +1285,7 @@ const CadCore = (function(){
       const dx=(px-cenx)*ex, dy=(py-ceny)*ex, rot=+p.rot||0;
       // 给图元打上所属零件 id：2D 画布命中测试 / 拖拽移动靠它反查零件
       const tag=a=>{for(const o of a)o._pid=p._id;return a;};
-      if(p.out2d!==false){ prims.push(...tag(xform(mirrorPrims(partToPrimitives(p),p),px,py,rot,dx,dy))); }
+      if(p.out2d!==false){ prims.push(...tag(xform(mirrorPrims(partToPrimitives(p,uf),p),px,py,rot,dx,dy))); }
       if(p.autoDim){ prims.push(...tag(xform(mirrorPrims(autoDims(p),p),px,py,rot,dx,dy))); }
     });
     // 自动三视图 / 等轴测：由 3D 网格反推 2D 可见轮廓，追加后 2D 预览、DXF、SVG 三处同时生效
@@ -3145,6 +3173,25 @@ const CadCore = (function(){
   // 图幅（mm）：ISO 216 A 系列，横放时宽高互换
   const PAPER={A4:[210,297],A3:[297,420],A2:[420,594],A1:[594,841],A0:[841,1189]};
   const PX_PER_MM=96/25.4;                     // 仅用于提示，不影响矢量输出
+  // 线宽组（第十六轮 G19 / GB/T 4457.4）：
+  //   GB/T 4457.4 的线宽数列是 0.13/0.18/0.25/0.35/0.5/0.7/1.0/1.4，
+  //   其中**粗实线**取 0.5 或 0.7（0.25 在标准里是**细线**宽度）。
+  //   原来默认 0.25 当粗实线用 —— 细/粗的比例（1:2）是对的，但绝对值整档偏细，
+  //   于是「轮廓线」和「尺寸线」在纸上几乎一样粗，图面主次不分。
+  //
+  // ⚠ 这两个常量必须定义在**内核**里，不能放到 UI 段那节 `// ---------- 打印 / PDF ----------` ——
+  //   `sheetSVG` 在内核、而 UI 的 renderPrintForm / updatePrintInfo 又要读它们。
+  //   第一次就是写在了 UI 段，于是内核的 `return {...PRINT_LW_GROUPS...}` 直接
+  //   `ReferenceError: PRINT_LW_GROUPS is not defined`，**整个脚本在加载期就挂了**
+  //   （window.__cad 不存在 → 14 套回归全部「无汇总行（疑似崩溃）」）。
+  //   与 primFinite / _frameInfo / ROUGH_TYPES 是同一个坑，只是方向相反（内核引用了 UI 名）。
+  //   scope_audit.py 只查「UI 段裸引用内核名」这一个方向，查不出反向 —— 已补上反向检查。
+  const PRINT_LW_GROUPS=[0.25,0.35,0.5,0.7,1.0];
+  // 细线 = 粗线 × 0.5（GB/T 4457.4：细实线宽度取粗实线的一半）。
+  // **全文件唯一一份细线比例**：以前 sheetSVG 里是两套口径 ——
+  //   `p.thin`（螺纹牙底）走 lw*0.5，而 dim / hatch 各自写死 lw*0.8。
+  // 同一个「细线」概念在同一个函数里有两个数，图面上就会出现三种粗细。
+  const THIN_RATIO=0.5;
   // 计算分幅方案：把图纸内容按「比例 k（mm 纸 / 1 模型单位）」铺到图幅上。
   //   mode="fit"  → 缩放到正好装进一页（k 由内容决定）
   //   mode="1:1"  → k = 单位换算系数（1 模型 mm = 1 纸 mm），超出图幅时平铺分幅
@@ -3191,13 +3238,82 @@ const CadCore = (function(){
       overflow:bw*k>aw+1e-9||bh*k>ah+1e-9,content:{minX:bb.minX,minY:bb.minY,maxX:bb.maxX,maxY:bb.maxY,w:bw,h:bh},
       sheets,prims,pxPerMm:PX_PER_MM};
   }
-  // 单张图纸的 SVG：坐标系直接用「纸面 mm」，内容用一层 transform 映射进去。
-  // 线宽 / 字高按「纸面 mm」给定再除以 k 换算回模型单位，这样 1:1 与 1:10 的图
-  // 在纸上看起来一样粗、一样大 —— 这正是制图规范要求的行为。
+
+  /* ---------- 标题栏「比例」与实际出图比例的一致性（第十六轮 D24） ---------- */
+  // 背景：`printSheets` 早就算出了本次出图的**真实**比例（`P.ratioLabel`），
+  // 信息栏与分幅页脚都在用它；而标题栏上印的是 `state.tb.scale` —— 一个**自由文本**字段，
+  // 默认 "1:1"。两者之间没有任何接线。于是用户选「适应图幅」时，
+  // 一张 A4 上可能印着「比例 1:1」而实际是 1:1.42 —— **同一张纸上自相矛盾**；
+  // 更糟的是单张出图时分幅页脚（唯一会写真实比例的地方）根本不打印，
+  // 整张纸上唯一的比例声明就是标题栏那句错的。
+  //
+  // 修法遵循本项目一贯口径：**不静默改图**。这里只出「判据」，
+  // 由 UI 把结果显示出来，改不改标题栏由用户点一下按钮决定 ——
+  // 静默把用户填的标题栏改掉，和静默产出坏文件一样糟。
+  //
+  // 解析「出图尺寸 / 模型尺寸」这个纯数（1:2 → 0.5，2:1 → 2，1:1 → 1）。
+  // **解析不了就返回 null，绝不猜**：标题栏是自由文本，用户完全可能写
+  // 「见总图」「1:2.5(示意)」，猜错就会对着一个合法的标题栏报假警。
+  const parseScaleLabel=s=>{
+    const t=String(s==null?"":s).trim().replace(/：/g,":").replace(/\s+/g,"");
+    if(!t)return null;
+    let m=/^1:([0-9]*\.?[0-9]+)$/.exec(t);              // 1:n（含 1:1）
+    if(m){const n=+m[1];return n>0?1/n:null;}
+    m=/^([0-9]*\.?[0-9]+):1$/.exec(t);                 // n:1（n=1 已被上面接走）
+    if(m){const n=+m[1];return n>0?n:null;}
+    m=/^([0-9]*\.?[0-9]+):([0-9]*\.?[0-9]+)$/.exec(t); // a:b 任意比
+    if(m){const a=+m[1],b=+m[2];return (a>0&&b>0)?a/b:null;}
+    return null;
+  };
+  // 真实比例（纯数）→ 标题栏写法。落在标准数列上就写「1:2」这种干净形式，
+  // 否则如实写「1:1.42」—— 宁可写一个非标数列的比例，也不能让标题栏说假话。
+  const scaleLabelOf=actual=>{
+    const a=+actual;
+    if(!(a>0))return "1:1";
+    if(Math.abs(a-1)<1e-9)return "1:1";
+    return a<1?`1:${Math.round(100/a)/100}`:`${Math.round(a*100)/100}:1`;
+  };
+  // 一致性判据。claimed = 标题栏写的（纯数），actual = 本次出图的比例（k/uf）。
+  // tol 默认 1%：GB 的比例是标准数列（1:1、1:2、1:5…），差 1% 已经说明不是同一档。
+  // parsed=false 表示标题栏不是「a:b」写法 —— 此时 ok 恒为 true，由 UI 显示「无法核对」；
+  // 绝不能报成「不一致」，那是在骂一个可能完全合法的标题栏。
+  const scaleConsistency=(state,opts,tol)=>{
+    const P=printSheets(state,opts);
+    const uf=UNIT_MM[state.units]||1;
+    const actual=P.scale/uf;
+    const claim=(state&&state.tb)?state.tb.scale:"";
+    const claimed=parseScaleLabel(claim);
+    const T=(tol===undefined)?0.01:Math.max(0,+tol||0);
+    const ok=(claimed===null)||Math.abs(claimed-actual)<=T*Math.max(Math.abs(claimed),Math.abs(actual),1e-12);
+    return {ok,parsed:claimed!==null,claimed,actual,claim:String(claim==null?"":claim),
+      label:P.ratioLabel,scale:P.scale,units:state.units};
+  };
+
+  // 单张图纸的 SVG：坐标系直接用「纸面 mm」（viewBox = 0 0 wmm hmm，1 用户单位 = 1 mm），
+  // 内容用一层 transform（`map`）从模型坐标映射进来。
+  //
+  // ⚠ 这里有两种量，换算方向**相反**，混起来就会差一个 k（第十六轮 D29 就是这么来的）：
+  //   · **模型长度**（图元坐标、字高、虚线步长）→ 要**乘** k 才是纸面 mm（见 map / dashAttr）；
+  //   · **纸面 mm 给定的量**（线宽、字高下限 minTextMM、图幅外框）→ **原样使用**，不乘也不除。
+  // 这样 1:1 与 1:10 的图在纸上看起来一样粗、一样大 —— 这正是制图规范要求的行为。
+  // 本注释原来写的是「线宽 / 字高按纸面 mm 给定再**除以 k** 换算回模型单位」，
+  // 那句话本身就自相矛盾（除以 k 得到的是模型单位，不是纸面 mm），
+  // 而它下面紧跟着的代码正是照着这句写的 —— 注释错会直接写成错的代码。
   function sheetSVG(prims,sh,P,opts){
     opts=opts||{};
     const k=P.scale,m=P.margin;
-    const lw=(opts.lineWidthMM||0.25)/k;
+    // ⚠ 第十六轮 D29：线宽**不能**除以 k。
+    // 本函数把内容 `map()` 进**纸面 mm** 坐标系（viewBox 就是 0 0 wmm hmm，
+    // 1 用户单位 = 1 mm），而 stroke-width 不经过 map —— 所以它本来就该直接写纸面 mm。
+    // 原来写的是 `(opts.lineWidthMM||0.25)/k`，于是纸上实际线宽 = 线宽组 / k：
+    // 实测同一张 A4、同样「适应图幅」，零件 120mm → k=2.10 → 轮廓 0.238mm；
+    // 零件 1200mm → k=0.229 → 轮廓 **2.188mm**；零件 12mm → k=10.56 → **0.047mm**（发丝）。
+    // 与上面那句（已订正的）函数头注释原本声称的「1:1 与 1:10 的图在纸上看起来一样粗」正好相反 ——
+    // 线宽随比例反向变化。旁证：本文件里唯一按纸面 mm 画的图幅外框 `<rect>` 一直是 0.5，
+    // 同一张图上两种线宽口径并存，就是这里漏除/多除一次 k 的铁证。
+    // 正确的换算方式是：模型长度 → 纸面 mm 要**乘** k（见 map 与 dashAttr），
+    // 而「纸面 mm 给定的量」（线宽、字高下限）保持原值。字高那边一直是对的。
+    const lw=(opts.lineWidthMM||0.5);
     const f=(v,n)=>Number(v).toFixed(n==null?3:n);
     const map=(x,y)=>[(x-sh.x0)*k+m, (sh.y1-y)*k+m];
     const disp=v=>String(v).replace(/%%C/g,"Ø").replace(/%%D/g,"°").replace(/%%P/g,"±");
@@ -3205,11 +3321,11 @@ const CadCore = (function(){
     let body="";
     for(const p of prims){
       const c=SVG_COL[p.layer]||"#555", da=dashAttr(p.layer);
-      // 细实线（GB/T 4459.1 螺纹牙底）：纸上取轮廓的 0.5 倍。
-      // 打印默认轮廓 0.25mm → 细实线 0.125mm，正是 GB 里细实线/粗实线约 1:2 的比例。
+      // 细实线（GB/T 4459.1 螺纹牙底）：纸上取轮廓的一半 —— 与 GB/T 4457.4 的
+      // 「细实线 = 粗实线/2」同一条规则，走 THIN_RATIO 这个唯一常量。
       // 屏幕上用 1.0px vs 1.4px（相邻可分辨的一档），两个介质的绝对数不同是正常的 ——
       // 屏幕上按「像素能分辨」取，纸上按「标准线宽」取。
-      const sw=f(p.thin?lw*0.5:lw);
+      const sw=f(p.thin?lw*THIN_RATIO:lw);
       if(p.kind==="line"){const a=map(...p.p1),b=map(...p.p2);
         body+=`<line x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(b[0])}" y2="${f(b[1])}" stroke="${c}" stroke-width="${sw}"${da}/>`;}
       else if(p.kind==="circle"){const a=map(...p.center);
@@ -3229,27 +3345,45 @@ const CadCore = (function(){
         // 字高下限 2.5mm：缩到 1:10 时模型里 3mm 的字只有 0.3mm，纸上根本看不见
         const fs=Math.max((+p.height||3)*k,opts.minTextMM||2.5);
         const anc=p.align==="start"?"start":p.align==="end"?"end":"middle";
-        body+=`<text x="${f(a[0])}" y="${f(a[1])}" font-size="${f(fs,2)}" fill="${c}" text-anchor="${anc}" dominant-baseline="middle" font-family="sans-serif">${escXML(disp(p.value))}</text>`;}
+        // ★ 第十六轮 D30：把「不越列」的保证从画布延伸到**纸面**。
+        // 明细栏单元格带 maxW（第十五轮 N3：按列宽缩字号、缩不下就截断加省略号），
+        // 但上面那句 2.5mm 下限会把**已经被 fitText 缩过**的单元格重新放大：
+        //   实测「4 块板 / A4 纵向」k=0.401 时，被截断的规格格字高 7.57×0.6=4.54，
+        //   纸上只有 1.82mm → 被抬回 2.5mm（×1.37）→ 又压到隔壁「质量」列上。
+        //   50 组「图幅 × 横竖 × 夹具」里有 7 组会触发，不是理论隐患。
+        // 解法与画布**完全一致**：横向压扁，而不是放弃字高下限。
+        //   画布走 fillText 的 maxWidth，SVG 走 textLength + lengthAdjust="spacingAndGlyphs"。
+        // 只在「自然宽度真的超过列宽」时才输出这两个属性 —— 与 rot / thin 同样的 opt-in 口径，
+        // 因此既有输出的字节**逐字不变**（正常情况字高没被抬、本来就装得下）。
+        const u1=txtW(p.value,1);                       // 单位字高的宽度（txtW 对 h 线性）
+        const limMM=(p.maxW>0)?p.maxW*k:0;              // 列宽换算到纸面 mm
+        const tl=(limMM>0&&u1*fs>limMM+1e-9)
+          ?` textLength="${f(limMM,2)}" lengthAdjust="spacingAndGlyphs"`:"";
+        body+=`<text x="${f(a[0])}" y="${f(a[1])}" font-size="${f(fs,2)}" fill="${c}" text-anchor="${anc}" dominant-baseline="middle" font-family="sans-serif"${tl}>${escXML(disp(p.value))}</text>`;}
       else if(p.kind==="dim"){
         const g=dimGeom(p);
+        // 尺寸线 / 尺寸界线在 GB/T 4457.4 里都是**细实线** —— 走 THIN_RATIO。
+        // 原来写死 0.8（既不是粗线也不是细线，是第三种粗细）。
         for(const [a,b] of g.lines){const A=map(...a),B=map(...b);
-          body+=`<line x1="${f(A[0])}" y1="${f(A[1])}" x2="${f(B[0])}" y2="${f(B[1])}" stroke="${c}" stroke-width="${f(lw*0.8)}"/>`;}
+          body+=`<line x1="${f(A[0])}" y1="${f(A[1])}" x2="${f(B[0])}" y2="${f(B[1])}" stroke="${c}" stroke-width="${f(lw*THIN_RATIO)}"/>`;}
         const t=map(...g.text.p);
         const fs=Math.max(g.text.h*k,opts.minTextMM||2.5);
         body+=`<text x="${f(t[0])}" y="${f(t[1])}" font-size="${f(fs,2)}" fill="${c}" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif">${escXML(disp(g.text.v))}</text>`;
       }
-      // 剖面线：打印时线宽同样取轮廓的 0.8 倍。注意线宽必须走 f(lw*…)，
-      // 它已经按打印比例 k 换算过，直接写死 0.9 会在 1:2 图上画成 1.8mm 粗。
+      // 剖面线：GB/T 4457.4 里是**细实线**，走 THIN_RATIO（原来写死 0.8）。
+      // 注意线宽必须走 f(lw*…)，它已经按打印比例 k 换算过，
+      // 直接写死 0.9 会在 1:2 图上画成 1.8mm 粗。
       else if(p.kind==="hatch"){
         for(const [a,b] of hatchLines(p.loops,p.angle,p.spacing)){
           const A=map(...a),B=map(...b);
-          body+=`<line x1="${f(A[0])}" y1="${f(A[1])}" x2="${f(B[0])}" y2="${f(B[1])}" stroke="${c}" stroke-width="${f(lw*0.8)}"/>`;
+          body+=`<line x1="${f(A[0])}" y1="${f(A[1])}" x2="${f(B[0])}" y2="${f(B[1])}" stroke="${c}" stroke-width="${f(lw*THIN_RATIO)}"/>`;
         }
       }
     }
     // 打印外框：画在图幅可打印区边界（可选）。这是「图纸」的边线，与标题栏无关。
+    // 线宽默认跟线宽组走（原来是写死的 0.5，与 opts.lineWidthMM 各说各话）。
     if(opts.frame!==false){
-      body+=`<rect x="${f(m)}" y="${f(m)}" width="${f(P.area.w)}" height="${f(P.area.h)}" fill="none" stroke="#1f2329" stroke-width="${f((opts.frameWidthMM||0.5))}"/>`;
+      body+=`<rect x="${f(m)}" y="${f(m)}" width="${f(P.area.w)}" height="${f(P.area.h)}" fill="none" stroke="#1f2329" stroke-width="${f((opts.frameWidthMM||lw))}"/>`;
     }
     const wmm=P.paper.w,hmm=P.paper.h;
     // clipPath 的 id 必须每张图纸唯一：分幅时多张 SVG 嵌在同一个 HTML 文档里，
@@ -3416,13 +3550,22 @@ ${body}
   // 单个零件 → spec 片段。抽成独立函数是第十四轮 P3 的需要：
   // 「我的零件」库要把零件存进 localStorage 再插回来，如果库自己另写一套字段表，
   // 两份表迟早漂移，表现就是「存下来再插回来少了个字段」。与 specFromState 共用同一份。
+  // 孔对象 → spec 片段。**统一输出四个键 {cx,cy,r,tap}**，与 partFromSpec 的读侧对称。
+  // 原来这里直接把内部对象透传（`holes:(p.holes||[])`），有两个后果：
+  //   ① 字段集合随来源而变 —— demoState / 阵列孔生成的孔没有 tap 键，
+  //      于是「导出→导入→再导出」**第一轮就不幂等**（第一份缺 tap、第二份有 tap:0）。
+  //      partFromSpec 的读侧是归一化的，只有写侧不对称，所以这个偏差只在往返里露出来。
+  //   ② 返回的是**同一个数组的引用**，调用方一改就改到了 state.parts[i].holes 上
+  //      （「我的零件」库与 JSON 导出都走这个函数）。
+  // 归一化之后两个问题一起消掉：读侧怎么写，写侧就怎么输出。
+  const holesToSpec=hs=>(hs||[]).map(o=>({cx:+o.cx||0,cy:+o.cy||0,r:+o.r||0,tap:(+o.tap>0)?+o.tap:0}));
   function partToSpec(p){
     return {
       type:p.type,
       ...(p.type==="flange"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id,boltCircle:p.boltCircle,boltR:p.boltR,nBolts:p.nBolts}:{}),
       ...(p.type==="gear"?{cx:p.cx,cy:p.cy,module:p.module,teeth:p.teeth,holeR:p.holeR}:{}),
-      ...(p.type==="plate"?{x:p.x,y:p.y,w:p.w,h:p.h,filletR:p.filletR||0,holes:(p.holes||[])}:{}),
-      ...(p.type==="bracket"?{x:p.x,y:p.y,w:p.w,h:p.h,t:p.t,holes:(p.holes||[])}:{}),
+      ...(p.type==="plate"?{x:p.x,y:p.y,w:p.w,h:p.h,filletR:p.filletR||0,holes:holesToSpec(p.holes)}:{}),
+      ...(p.type==="bracket"?{x:p.x,y:p.y,w:p.w,h:p.h,t:p.t,holes:holesToSpec(p.holes)}:{}),
       ...(p.type==="shaft"?{cx:p.cx,cy:p.cy,r:p.r,kw:p.kw,kd:p.kd}:{}),
       ...(p.type==="tube"?{cx:p.cx,cy:p.cy,od:p.od,id:p.id}:{}),
       ...(p.type==="cone"?{cx:p.cx,cy:p.cy,r:p.r}:{}),
@@ -4209,7 +4352,9 @@ ${body}
     // 第八轮（P2 交付包）新增
     parseDXF,dxfToGeomParts,dxfPairs,mapDXFLayer,scalePrim,movePrim,geomBBoxLocal,compactGeom,
     primBBox,partCenter,
-    PAPER,printSheets,printHTML,sheetSVG,MEAS_MODES,measureGeom,pickCircle,pickLoop,loopProps,
+    PAPER,printSheets,printHTML,sheetSVG,parseScaleLabel,scaleLabelOf,scaleConsistency,
+    PRINT_LW_GROUPS,THIN_RATIO,
+    MEAS_MODES,measureGeom,pickCircle,pickLoop,loopProps,
     // 第十轮（G7 剖面线 / G8 角度吸附）
     HATCH_DEF,HATCH_TYPES,hatchLines,hatchLoopsOf,HATCH_LAYERS,snapAngle,
     // 第十五轮 P2（G16）：标注样式与粗糙度符号形式 —— 内核与 UI 共用同一份
@@ -4248,6 +4393,20 @@ ${body}
   const DIM_KEYS=["cx","cy","x","y","w","h","od","id","boltCircle","boltR","module","holeR",
                   "r","kw","kd","s","d","D","B","l","m","t","thick","filletR","len","off","ar",
                   "hatchSpacing"];
+  // 孔对象（p.holes[]）里的**长度量**字段。
+  // 为什么要单独一张表：孔是**嵌套数组**，不在 DIM_KEYS 覆盖的标量字段上，
+  // 所以 DIM_KEYS 再怎么加字段也管不到它。第十五轮 G18 给孔加了螺距 `tap`（长度量），
+  // 而 convertUnits 的孔循环是**手写枚举** `o.cx / o.cy / o.r` 三项 —— 于是 tap 被漏掉：
+  // 切到 inch 后小径按 25.4 缩了、螺距没缩，`threadMajorR = r + 0.54125·P` 里 P 还是毫米值，
+  // 牙底细实线画到孔外很远（图上是一个小孔套着一圈大弧）。
+  // 抽成显式表之后，「下次再给孔加一个长度字段」只需改这里一处，不会再靠人记住手写枚举。
+  const HOLE_LEN_KEYS=["cx","cy","r","tap"];
+  // 新建孔对象的**唯一入口**。孔统一带 tap:0（光孔），字段集合固定为 {cx,cy,r,tap}。
+  // 为什么要统一：第十五轮立下的不变量是「新建的孔」与「从 spec 读回来的孔」字段集合一致，
+  // 否则 partToSpec 的输出会随来源而变 —— 表现就是「导出→导入→再导出」第一轮不幂等
+  // （第一份缺 tap 键、第二份有 tap:0）。但当时只在 defaultPart 里落实了，
+  // **阵列孔**那两处 push 仍是手写的 {cx,cy,r}，漏了 tap。
+  const newHole=(cx,cy,r,tap)=>({cx:+cx||0,cy:+cy||0,r:+r||0,tap:(+tap>0)?+tap:0});
   // ---------- 数值字段合法性（第十四轮 D15） ----------
   // 背景：`loadSpec` 原来只做「缺字段补默认值」，`np[k]=v` 原样透传。
   // 但 spec 是用户可以手改的（导入 JSON 是正式入口），`{"type":"shaft","r":"abc"}`
@@ -4409,9 +4568,9 @@ ${body}
     // 「从 spec 读回来的零件」字段集合一致，否则 partToSpec 的输出会随来源而变，
     // 「导出再导入」这类逐字段断言就会因为一个缺失的默认键而失败。
     if(type==="plate")return {...base,x:-60,y:-40,w:120,h:80,filletR:0,
-      holes:[{cx:-45,cy:-25,r:5,tap:0},{cx:45,cy:-25,r:5,tap:0}]};
+      holes:[newHole(-45,-25,5,0),newHole(45,-25,5,0)]};
     if(type==="bracket")return {...base,x:0,y:0,w:120,h:90,t:15,
-      holes:[{cx:25,cy:-25,r:6,tap:0}]};
+      holes:[newHole(25,-25,6,0)]};
     if(type==="shaft")return {...base,cx:0,cy:0,r:30,kw:8,kd:5};
     if(type==="tube")return {...base,cx:0,cy:0,od:80,id:40};
     if(type==="cone")return {...base,cx:0,cy:0,r:40,thick:60,out2d:false,out3d:true,autoDim:false};
@@ -4432,19 +4591,39 @@ ${body}
   function demoState(){
     return {
       docName:"示例图纸", units:"mm", titleBlock:false, explode:0,
-      tb:{no:"DEMO-001",mat:"钢",scale:"1:1",by:"CAD 工作台",date:today()},
+      // 第十六轮 D27（第二个面）：这里原来手写 `{no,mat,scale,by,date}` 五个键，
+      // 漏了 G15 新加的 sheets / sheet。而 `loadSpec` 会把 tb 归一到 defaultTb() 的全集，
+      // 于是「示例 → 导出 spec → 导入 → 再导出」两份 spec 的 tb 键集合不同，**首轮不幂等**。
+      // 与孔缺 tap 是同一个病：**默认值的唯一来源必须是 defaultTb()**，
+      // 而不是在这里再抄一份「当时记得的字段」。
+      tb:Object.assign(defaultTb(),{no:"DEMO-001",mat:"钢",scale:"1:1",by:"CAD 工作台"}),
       hidden:{},
       parts:[
         {...defaultPart("flange"),cx:0,cy:0},
         {...defaultPart("gear"),cx:0,cy:175,autoDim:true},
-        {...defaultPart("plate"),x:-70,y:-110,w:140,h:80,holes:[{cx:-50,cy:-70,r:5},{cx:50,cy:-70,r:5},{cx:0,cy:-40,r:10}]},
+        // 第十六轮 D27：示例板原来手写三个 `{cx,cy,r}` 孔，缺 tap 键 ——
+        // 与 defaultPart 立下的「字段集合一致」不变量冲突（见 newHole 的注释）。
+        // 一律走 newHole，示例数据也不能例外。
+        {...defaultPart("plate"),x:-70,y:-110,w:140,h:80,
+          holes:[newHole(-50,-70,5,0),newHole(50,-70,5,0),newHole(0,-40,10,0)]},
         {...defaultPart("cone"),cx:140,cy:0},
         {...defaultPart("shaft"),cx:-140,cy:0,out3d:true},
       ]
     };
   }
+  // 第十六轮 D31：这里原来只声明 10 个字段，**漏了 views / iso**，
+  // 而 specFromState / snapshot / loadSpec / restore 四处的字段集合都是 12 个。
+  // 它是「潜在」不变量破坏、不是当前可观测的错误：所有读点都用真值判断
+  // （L1264 `if(state.views||state.iso)`、L6003 `state.views?…:"none"`），
+  // 而期望的默认值恰好就是 false，所以行为不变。
+  // 但它和 D27 是同一族（字段集合不变量），而且**唯一能覆盖它的工具结构性失明**：
+  // state_field_audit.py 只收集函数体里的 `state.xxx` 引用，而 newState 是
+  // **构造**状态字面量、一个 `state.` 都不出现 → 它一直报「0 个字段」，
+  // 那个「状态的全部字段应在此声明」的小节永远不可能失败。
+  // 两处一起修：这里补齐字段，工具改成也读对象字面量的键。
   function newState(){return {docName:"未命名图纸",units:"mm",titleBlock:false,bomTable:false,balloons:false,explode:0,
     bomMat:DEFAULT_DENSITY,
+    views:false,iso:false,
     tb:defaultTb(),hidden:{},parts:[defaultPart("flange")]};}
 
   // ---------- DOM ----------
@@ -4452,7 +4631,14 @@ ${body}
   const partList=$("partList"), partForm=$("partForm"), cv=$("cv"), wrap=$("canvasWrap"),
         legend=$("legend"), statHint=$("statHint"), viewHint=$("viewHint"),
         coordHint=$("coordHint"), undoBtn=$("undoBtn"), redoBtn=$("redoBtn"), snapChk=$("snapChk"),
-        boxChk=$("boxChk"), orthoChk=$("orthoChk"), angleSnapSel=$("angleSnap");
+        boxChk=$("boxChk"), orthoChk=$("orthoChk"), angleSnapSel=$("angleSnap"),
+        // 第十六轮 D28：`printStat` 原来**没有在这里声明**，`updatePrintInfo` 里那句
+        // `printStat.textContent=…` 是靠浏览器「id 即全局变量」的古老行为（window 命名访问）
+        // 才活下来的 —— 元素 id 恰好等于标识符。这是**偶然成立**，不是接线：
+        // 一旦 id 被改名（或元素被包一层），updatePrintInfo 第一句就抛 ReferenceError，
+        // 后面的 printInfo 整段都不会渲染，打印面板看着像坏了。
+        // 是 dom_id_audit.py 的 ORPHAN(静态) 桶把它揪出来的 —— 全文件唯一一处这种写法。
+        printStat=$("printStat");
   // HTML 转义：用户录入文本（如零件名）进 innerHTML 前必须转义，防 DOM XSS
   const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 
@@ -4745,11 +4931,11 @@ ${body}
           const dx=av("dx"), dy=av("dy");
           const ccx=(+p.x||0)+(+p.w||0)/2, ccy=(+p.y||0)+(+p.h||0)/2;
           for(let ri=0;ri<rows;ri++)for(let ci=0;ci<cols;ci++)
-            p.holes.push({cx:r4(ccx+(ci-(cols-1)/2)*dx),cy:r4(ccy+(ri-(rows-1)/2)*dy),r:r4(r)});
+            p.holes.push(newHole(r4(ccx+(ci-(cols-1)/2)*dx),r4(ccy+(ri-(rows-1)/2)*dy),r4(r)));
         }else{
           const n=Math.max(1,CadCore.clampRepeat(av("n"))), R=av("R"), acx=av("cx"), acy=av("cy");
           for(let i=0;i<n;i++){const a=2*Math.PI*i/n;
-            p.holes.push({cx:r4(acx+R*Math.cos(a)),cy:r4(acy+R*Math.sin(a)),r:r4(r)});}
+            p.holes.push(newHole(r4(acx+R*Math.cos(a)),r4(acy+R*Math.sin(a)),r4(r)));}
         }
         commit();renderForm();draw();
         toast(`已生成阵列孔（共 ${p.holes.length} 个）`);
@@ -4758,7 +4944,7 @@ ${body}
     partForm.querySelectorAll("button[data-hole-act]").forEach(b=>{
       b.addEventListener("click",()=>{
         const act=b.dataset.holeAct;
-        if(act==="add"){p.holes=p.holes||[];p.holes.push({cx:0,cy:0,r:5,tap:0});}
+        if(act==="add"){p.holes=p.holes||[];p.holes.push(newHole(0,0,5,0));}
         else if(act==="del"){p.holes.splice(+b.dataset.idx,1);}
         commit();renderForm();draw();
       });
@@ -5316,7 +5502,10 @@ ${body}
     state.docName=sp.name||"未命名图纸";state.units=sp.units||"mm";state.titleBlock=!!sp.title_block;
     // 明细栏 / 件号球标只在有图框时才有意义 —— 图框是它们的载体，所以这里跟着 title_block 走。
     state.bomTable=!!sp.title_block&&!!sp.bom_table;
-    state.balloons=!!sp.title_block&&!!sp.balloons;
+    // 第十六轮 D26：球标依赖明细栏。spec 是**用户可手改**的入口，
+    // `{"title_block":true,"bom_table":false,"balloons":true}` 会载入一个
+    // 「球标开着但一个都不画」的状态，与 tbApply 的钳制保持一致（同一口径两处都要有）。
+    state.balloons=!!sp.title_block&&!!sp.bom_table&&!!sp.balloons;
     state.explode=+sp.explode||0;
     // 默认材料密度（第十五轮 D20）：旧 spec 没有这个字段时回落到钢 7.85。
     state.bomMat=+sp.bom_mat>0?+sp.bom_mat:DEFAULT_DENSITY;
@@ -5827,7 +6016,12 @@ ${body}
     if(!(f>0)||f===1)return;
     state.parts.forEach(p=>{
       DIM_KEYS.forEach(k=>{if(typeof p[k]==="number"&&isFinite(p[k]))p[k]=r4(p[k]*f);});
-      (p.holes||[]).forEach(o=>{o.cx=r4((+o.cx||0)*f);o.cy=r4((+o.cy||0)*f);o.r=r4((+o.r||0)*f);});
+      // 孔的**所有**长度量都要换算 —— 走 HOLE_LEN_KEYS 而不是手写 cx/cy/r。
+      // 原来手写的三项漏了 tap（第十五轮 G18 新加的螺距），后果见 HOLE_LEN_KEYS 的注释。
+      // 用 `typeof === "number"` 而不是 `+o[k]||0`：tap 为 0（光孔）时不该被写回 0 之外的值，
+      // 非数字/缺字段则原样跳过，交给 partFromSpec 的校验去管。
+      (p.holes||[]).forEach(o=>{HOLE_LEN_KEYS.forEach(k=>{
+        if(typeof o[k]==="number"&&isFinite(o[k]))o[k]=r4(o[k]*f);});});
       // 自由图形的坐标在 p.geom 里（不在 DIM_KEYS 覆盖的标量字段上），
       // 漏掉它就会出现「切换单位后零件挪了、图元没缩放」的错位。
       if(p.type==="geom"&&Array.isArray(p.geom))p.geom=p.geom.map(q=>CadCore.scalePrim(q,f));
@@ -6023,10 +6217,11 @@ ${body}
       <div class="row" style="gap:14px;flex-wrap:wrap">
         <label class="check"><input type="checkbox" id="tb_frame" ${state.titleBlock?"checked":""}> 图框 + 标题栏</label>
         <label class="check"><input type="checkbox" id="tb_bom" ${state.bomTable?"checked":""}> 明细栏</label>
-        <label class="check"><input type="checkbox" id="tb_ball" ${state.balloons?"checked":""}> 件号球标</label>
+        <label class="check"><input type="checkbox" id="tb_ball" ${state.balloons?"checked":""}${state.bomTable?"":" disabled"}> 件号球标</label>
       </div>
       <div class="hint" style="margin:-2px 0 8px;font-size:11.5px;color:var(--ink-2)">
         明细栏贴在标题栏正上方（GB/T 10609.1），序号与件号球标一一对应；两者都需要先开图框。<br>
+        <b>件号球标依赖明细栏</b> —— 球标上的数字就是明细栏的「序号」，没有明细栏它没有指向，因此明细栏未开时该项不可勾选。<br>
         「重量」由明细栏同一份数据汇总，不需要手填。
       </div>
       <div class="row"><label>图号</label><input type="text" id="tb_no" value="${esc(tb.no)}" placeholder="如 GB-2026-001"></div>
@@ -6038,6 +6233,17 @@ ${body}
         <label style="flex:0 0 auto">总张数</label><input type="number" min="1" id="tb_sheets" value="${esc(tb.sheets||"1")}" style="width:70px">
         <label style="flex:0 0 auto">本张为第</label><input type="number" min="1" id="tb_sheet" value="${esc(tb.sheet||"1")}" style="width:70px">
       </div>`;
+    // 第十六轮 D26：件号球标依赖明细栏。把依赖关系**摆在界面上**（禁用），
+    // 而不是让用户勾得上、图上却没有 —— 后者正是 D22 那一类「勾还在、什么都没有」。
+    const syncBallBox=()=>{
+      const bm=$("tb_bom"),bl=$("tb_ball");
+      if(!bm||!bl)return;
+      bl.disabled=!bm.checked;
+      if(!bm.checked)bl.checked=false;
+    };
+    const bmEl=$("tb_bom");
+    if(bmEl)bmEl.addEventListener("change",syncBallBox);
+    syncBallBox();
   }
   $("tbBtn").addEventListener("click",()=>{
     if(!state.titleBlock){
@@ -6065,7 +6271,11 @@ ${body}
     // 明细栏 / 件号球标没有图框就没有载体，关掉图框时一并关掉，避免出现
     // 「开了明细栏却什么都看不到」这种看起来像坏了的状态。
     state.bomTable=state.titleBlock&&$("tb_bom").checked;
-    state.balloons=state.titleBlock&&$("tb_ball").checked;
+    // 第十六轮 D26：balloons 还依赖 bomTable —— 球标上的数字就是明细栏的「序号」。
+    // 界面上已经禁用了「明细栏未开」时的球标框，这里是**第二道闸**：
+    // 挡住手改过的 spec / 旧草稿把 `balloons:true + bom_table:false` 这种自相矛盾的状态带进来。
+    // 那种状态下内核 `rows=bomTable?allRows:[]` 为空 → 球标一个都不画，而提示还说它开着。
+    state.balloons=state.bomTable&&$("tb_ball").checked;
     $("titleBlock").checked=state.titleBlock;
     $("tbMask").classList.remove("show");
     commit();draw();
@@ -6759,7 +6969,7 @@ ${body}
   $("dxfOk").addEventListener("click",()=>$("dxfMask").classList.remove("show"));
 
   // ---------- 打印 / PDF ----------
-  const PRINT_DEF={paper:"A4",landscape:true,mode:"fit",ratio:1,margin:10,tile:true,frame:true};
+  const PRINT_DEF={paper:"A4",landscape:true,mode:"fit",ratio:1,margin:10,tile:true,frame:true,lineWidthMM:0.5};
   const printOpts=Object.assign({},PRINT_DEF);
   function renderPrintForm(){
     const o=printOpts;
@@ -6775,6 +6985,11 @@ ${body}
         `<option value="ratio"${o.mode==="ratio"?" selected":""}>1:n 缩尺</option></select></div>`+
       `<div class="row"><label>1:n 的 n</label><input type="number" id="prRatio" min="0.01" step="0.5" value="${o.ratio}"${o.mode==="ratio"?"":" disabled"}></div>`+
       `<div class="row"><label>页边距 mm</label><input type="number" id="prMargin" min="0" max="40" value="${o.margin}"></div>`+
+      // 第十六轮 G19：线宽组（GB/T 4457.4）。粗实线 0.5/0.7 是标准推荐值，
+      // 细实线固定取粗线的一半，所以只让用户选粗线那一档。
+      `<div class="row"><label>线宽组</label><select id="prLw">`+
+        CadCore.PRINT_LW_GROUPS.map(v=>`<option value="${v}"${Math.abs(v-(o.lineWidthMM||0.5))<1e-9?" selected":""}>${v} 粗 / ${r4(v*CadCore.THIN_RATIO)} 细</option>`).join("")+
+      `</select></div>`+
       `<div class="row"><label>超出图幅时</label><select id="prTile">`+
         `<option value="1"${o.tile?" selected":""}>自动分幅平铺（多页）</option>`+
         `<option value="0"${o.tile?"":" selected"}>只出第一张（内容被裁）</option></select></div>`;
@@ -6784,17 +6999,46 @@ ${body}
     bind("prMode","mode",el=>{const m=el.value;const rr=$("prRatio");if(rr)rr.disabled=m!=="ratio";return m;});
     bind("prRatio","ratio",el=>Math.max(0.01,+el.value||1));
     bind("prMargin","margin",el=>Math.max(0,+el.value||0));
+    bind("prLw","lineWidthMM",el=>Math.max(0.01,+el.value||0.5));
     bind("prTile","tile",el=>el.value==="1");
   }
   function updatePrintInfo(){
     const P=CadCore.printSheets(state,printOpts);
     printStat.textContent=`${P.paper.w}×${P.paper.h} mm · ${P.sheets.length} 页 · 比例 ${P.ratioLabel}`;
     let h=`<div>图幅 <b>${P.paper.w} × ${P.paper.h} mm</b>（${printOpts.landscape?"横向":"纵向"}，可打印区 ${r4(P.area.w)} × ${r4(P.area.h)} mm）</div>`
-        + `<div>出图比例 <b>${esc(P.ratioLabel)}</b> · 内容 ${r4(P.content.w)} × ${r4(P.content.h)} ${esc(state.units)}</div>`;
+        + `<div>出图比例 <b>${esc(P.ratioLabel)}</b> · 内容 ${r4(P.content.w)} × ${r4(P.content.h)} ${esc(state.units)}</div>`
+        // 第十六轮 G19：把纸面线宽**写出来**。以前这个数只活在注释里
+        //（「打印默认轮廓 0.25mm」），而且与实测不符 —— 实际是 0.25/k。
+        // 用户看不见、也没法核对。现在它是可读的一行，且与出图比例无关（D29 修好后）。
+        + `<div>线宽组 粗实线 <b>${r4(printOpts.lineWidthMM||0.5)} mm</b> · 细实线 ${r4((printOpts.lineWidthMM||0.5)*CadCore.THIN_RATIO)} mm（GB/T 4457.4，细线 = 粗线一半；线宽不随出图比例变化）</div>`;
     if(P.tiled)h+=`<div>分幅：<b>${P.cols} 列 × ${P.rows} 行 = ${P.sheets.length} 页</b></div>`;
     if(P.overflow&&!P.tiled)h+=`<div class="warn">内容超出可打印区，只出第一张会被裁掉 —— 建议改用「自动分幅平铺」</div>`;
     h+=`<div style="color:var(--muted)">输出为矢量图，在打印对话框里选「另存为 PDF」即得矢量 PDF（无限放大不糊）</div>`;
+    // 第十六轮 D24：标题栏「比例」与本次出图真实比例的一致性。
+    // 三态：一致 / 不一致（给一键写入）/ 无法核对（标题栏不是 a:b 写法，不报假警）。
+    // 没有图框就没有标题栏，也就没有「比例」这回事，此时整段不显示。
+    const SC=state.titleBlock?CadCore.scaleConsistency(state,printOpts):null;
+    if(SC&&!SC.parsed){
+      h+=`<div style="color:var(--muted)">标题栏比例写的是「${esc(SC.claim)||"—"}」，不是「1:2」这类写法，无法自动核对（不影响出图）。</div>`;
+    }else if(SC&&SC.ok){
+      h+=`<div class="ok">标题栏比例「${esc(SC.claim)}」与本次出图比例一致。</div>`;
+    }else if(SC){
+      const want=CadCore.scaleLabelOf(SC.actual);
+      h+=`<div class="warn">标题栏印的是「${esc(SC.claim)}」，本次实际出图是「${esc(want)}」（${esc(P.ratioLabel)}）
+        —— 同一张纸上两处比例对不上。请改标题栏，或改用「1:1 实际尺寸 / 1:n 缩尺」让两者一致。
+        <button class="btn sm" id="prSyncScale" style="margin-left:6px">把实际比例写入标题栏</button></div>`;
+    }
     $("printInfo").innerHTML=h;
+    // 按钮是每次重绘 innerHTML 时新建的，所以监听器也必须跟着重绑。
+    // 写入动作**显式**（用户点一下），不静默改图 —— 与 D24 的修法口径一致。
+    const sb=$("prSyncScale");
+    if(sb)sb.addEventListener("click",()=>{
+      if(!state.tb)state.tb=defaultTb();
+      const lbl=CadCore.scaleLabelOf(SC.actual);
+      state.tb.scale=lbl;
+      commit();draw();updatePrintInfo();
+      toast(`标题栏比例已写为 ${lbl}（与本次出图一致）`);
+    });
     return P;
   }
   function openPrintWindow(doPrint){
@@ -7205,7 +7449,7 @@ ${body}
       let n=0;const errs=[];
       const walk=a=>{for(const p of a)if(!CadCore.primFinite(p))n++;};
       for(const p of state.parts){
-        try{walk(CadCore.partToPrimitives(p));}catch(e){errs.push(String((e&&e.message)||e).split("\n")[0]);}
+        try{walk(CadCore.partToPrimitives(p,UNIT_MM[state.units]||1));}catch(e){errs.push(String((e&&e.message)||e).split("\n")[0]);}
         try{walk(CadCore.autoDims(p));}catch(e){errs.push(String((e&&e.message)||e).split("\n")[0]);}
       }
       if(errs.length)throw new Error("degenerateCount 内部抛错："+errs[0]);
@@ -7215,9 +7459,18 @@ ${body}
     // 打印：printSheets / printHTML 都是纯函数，便于断言分幅与比例
     printSheets:opts=>CadCore.printSheets(state,opts),
     printHTML:opts=>CadCore.printHTML(state,opts),
+    // 第十六轮 D24：标题栏比例一致性（纯函数，可脱离 UI 断言）
+    parseScaleLabel:s=>CadCore.parseScaleLabel(s),
+    scaleLabelOf:a=>CadCore.scaleLabelOf(a),
+    scaleConsistency:(opts,tol)=>CadCore.scaleConsistency(state,opts,tol),
+    // 打印面板里那一行一致性提示的**实际文本**（走真实 UI 路径，不是重算一遍）
+    printInfoHTML:()=>($("printInfo")?$("printInfo").innerHTML:""),
     printOpts:()=>Object.assign({},printOpts),
     setPrintOpts:o=>{Object.assign(printOpts,o||{});renderPrintForm();return updatePrintInfo();},
-    printInfoHTML:()=>($("printInfo")?$("printInfo").innerHTML:""),
+    // 第十六轮 P3 / G19：线宽组与细线比例。两者都在内核里（唯一真源），
+    // 探针只能通过这里回读，避免在测试里再抄一份常数——抄一份就等于又多一处会漂移的口径。
+    lwGroups:()=>CadCore.PRINT_LW_GROUPS.slice(),
+    thinRatio:()=>CadCore.THIN_RATIO,
     PAPER:CadCore.PAPER,
     // 测量：measureGeom 是纯函数；measureState 暴露 UI 状态
     measureGeom:(mode,pts,prims,tol)=>CadCore.measureGeom(mode,pts,prims||lastPrims,tol),
@@ -7244,6 +7497,15 @@ ${body}
     // 第十五轮 D20：BOM 三处消费点（明细栏 / 弹窗 / CSV）必须能同时取到，才断言得了「三者一致」。
     // 只暴露明细栏那一份的话，「弹窗和图上对不上」这类缺陷根本无从断言。
     specFromState:()=>CadCore.specFromState(state),
+    // 第十六轮 D31：三处「状态字段集合」的运行期快照。
+    // newState 是**构造**型函数（函数体里一个 `state.` 都不出现），静态审计一度把它抽成空集，
+    // 于是「初始状态该声明哪些字段」这条不变量没有任何工具在看。这里从运行期回读，
+    // 让它可以被直接断言 —— 而且不在这里再抄一份字段名，抄一份就是又多一处会漂移的口径。
+    stateFieldSets:()=>({
+      fresh:Object.keys(newState()).sort(),
+      spec:Object.keys(CadCore.specFromState(state)).sort(),
+      snap:Object.keys(JSON.parse(snapshot())).sort(),
+    }),
     bomCsv:()=>bomCsv(),
     bomBodyHTML:()=>($("bomBody")?$("bomBody").innerHTML:""),
     bomMatValue:()=>{const s=$("bomMat");return s?{value:s.value,selectedIndex:s.selectedIndex,
@@ -7284,6 +7546,9 @@ ${body}
     // 「存了再插回来」必须与「导出再导入」得到同一个零件。
     partToSpec:p=>CadCore.partToSpec(p),
     partFromSpec:(sp,tally)=>partFromSpec(sp,tally),
+    // 第十六轮 D25：孔对象的「长度量」字段表。单位换算必须覆盖它的**全部**项，
+    // 探针拿它来断言「以后给孔加长度字段时，换算不会漏」。
+    holeLenKeys:()=>HOLE_LEN_KEYS.slice(),
     myParts:()=>myParts(),
     myPartSave:name=>myPartSave(name),
     myPartInsert:i=>myPartInsert(i),
@@ -7300,7 +7565,7 @@ ${body}
     // 从图元里提取可用于剖面线的闭环（复用 G-code 的串链器）
     hatchLoopsOf:prims=>CadCore.hatchLoopsOf(prims||lastPrims),
     // 指定零件的剖面线闭环：验证「圆角板 = 8 直线 + 4 弧」「带孔板 = 外框 + 2 孔」这类结构
-    partHatchLoops:i=>CadCore.hatchLoopsOf(CadCore.partToPrimitives(state.parts[i||0])),
+    partHatchLoops:i=>CadCore.hatchLoopsOf(CadCore.partToPrimitives(state.parts[i||0],UNIT_MM[state.units]||1)),
     // 当前画布上已生成的 hatch 图元摘要
     hatchPrims:()=>lastPrims.filter(p=>p.kind==="hatch")
       .map(p=>({angle:p.angle,spacing:p.spacing,loops:p.loops.length,layer:p.layer,
@@ -7346,7 +7611,9 @@ ${body}
     // 单个零件的图元（局部坐标，未做装配变换）。
     // G14 的孔中心线要能逐个半径地量外伸量，走整件 prims() 会被
     // xform / mirror / explode 叠加进去，坐标对不上孔心，断言就写不干净。
-    partPrims:part=>CadCore.partToPrimitives(part),
+    // 第十六轮 D32：把当前单位一并传下去，否则探针回读到的中心线外伸量会是 mm 口径的，
+    // 与真实画布不一致 —— 那正是「测试看到的东西不是产品做的东西」。
+    partPrims:part=>CadCore.partToPrimitives(part,UNIT_MM[state.units]||1),
     // 摆位真正用的包围盒集合（未爆炸 + 与标签页无关 + dim 回退）—— D11/D12/D13 的取证点
     placeTargets:()=>placeTargets().map(o=>({id:o.p._id,bb:o.bb})),
     hasPlaceable,
