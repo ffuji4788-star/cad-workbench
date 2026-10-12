@@ -458,7 +458,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
       <button class="btn" id="bomBtn">📋 BOM</button>
       <button class="btn" id="copyBtn">复制 JSON</button>
       <span class="spacer"></span>
-      <button class="btn" id="dxfImportBtn" title="导入 DXF（LINE/CIRCLE/ARC/POLYLINE/TEXT/MTEXT/ELLIPSE/INSERT/SPLINE/DIMENSION/LEADER/HATCH/SOLID/3DFACE/MLINE/XLINE/RAY）">导入 DXF</button>
+      <button class="btn" id="dxfImportBtn" title="导入 DXF（LINE/CIRCLE/ARC/POLYLINE/TEXT/MTEXT/ELLIPSE/INSERT/SPLINE/DIMENSION/LEADER/HATCH/SOLID/3DFACE/MLINE/XLINE/RAY；文件≤10 MiB，组码对≤500,000，实体含块定义≤50,000，展开图元≤100,000）">导入 DXF</button>
       <button class="btn" id="importBtn">导入 JSON</button>
       <button class="btn ghost" id="demoBtn">载入示例</button>
       <button class="btn ghost" id="newBtn" title="清空为空白图纸（可用 Ctrl+Z 撤销）">新建</button>
@@ -703,6 +703,14 @@ const CadCore = (function(){
   // 标注（dim）与自由图形（geom）不是实体件：没有体积 / 质量，明细栏与 BOM 都要跳过。
   const BOM_SKIP={dim:1,geom:1};
   const isBomPart=p=>!BOM_SKIP[p.type];
+  // ---------- 体积 → 质量（第十七轮 D36） ----------
+  // partVolume 返回的是**模型单位³** —— 它只做几何，不知道当前单位（见它的注释）。
+  // 而质量公式要的是 cm³，即 mm³/1000。原来三处消费点（明细栏 / BOM 弹窗 / CSV）
+  // 各自写死 `/1000`：mm 下对，inch 下差 25.4³ = **16387 倍** ——
+  // 一块 120×80×12 的板会显示 0.06 g 而不是 904 g，而标题栏的「重量」是同一份数据。
+  // 抽成唯一一处换算，三处消费点共用（与 bomRows / partDensity 同一个理由：
+  // 各抄一份迟早漂移，症状是「弹窗和图上对不上」）。
+  const volToCm3=(v,uf)=>{const f=(+uf>0)?+uf:1;return (+v||0)*f*f*f/1000;};
   // 明细栏 / BOM 的数据行。图纸上的明细栏与弹窗、CSV 三处共用这一份口径，
   // 否则「图上 6 件、CSV 里 12 件」这类对不上会很难查。
   function bomRows(state){
@@ -712,7 +720,7 @@ const CadCore = (function(){
       seq++;
       const qty=Math.max(1,Math.round(+p.qty||1));
       const dens=partDensity(p,state.bomMat>0?state.bomMat:DEFAULT_DENSITY);
-      const V=partVolume(p).volume/1000;                 // mm³ → cm³
+      const V=volToCm3(partVolume(p).volume,UNIT_MM[state.units]||1);   // 模型单位³ → cm³
       const mass=V>0?V*dens*qty:0;
       rows.push({seq,pid:p._id,qty,
         name:p._name||TYPE_LABEL[p.type]||p.type,
@@ -860,10 +868,62 @@ const CadCore = (function(){
   // 与 D25（漏换算螺距 tap）是同一族：长度量漏换算。区别是 D25 漏在 state 字段上，
   // D32 漏在**构建图元时写死的常量**上 —— 后者不在 convertUnits 的射程内，
   // 只能在这一层折算。
-  const CENTER_OV_MM=6, HOLE_OV_MIN_MM=2, HOLE_OV_MAX_MM=5, HOLE_OV_FRAC=0.25;
+  // ---------- 观感常量总表（第十七轮 D33）----------
+  // 这些量在国标里都是按**毫米**定的（箭头长约 3mm、尺寸界线外伸 3mm、字高下限 2~3mm、
+  // 自动标注的尺寸线离零件 20mm、标题栏留白 20mm…），但它们直接写在模型空间里。
+  // mm 图纸看不出问题；inch 图纸上它们一律大 25.4 倍 —— 而 autoDim 是**默认开启**的，
+  // 于是每个 inch 图纸的尺寸线都飘到零件外 508mm 处，箭头比零件还长。
+  //
+  // 与 D32（中心线外伸量）是同一族，只是当时只收了那一处。这里收成**唯一一份表**：
+  // 以后再加「以 mm 定的观感常量」只改这里，不会再散落回各个生产者里。
+  // 每处消费都按 uf=UNIT_MM[units] 折算（mm 下 uf=1，折算恒等，输出逐字节不变）。
+  //
+  // 注意 dimGeom 拿不到 uf（它被画布 / SVG / DXF / 包围盒 / 命中测试五处调用，
+  // 签名里没有 state）。所以走「图元自带换算因子」：生产 dim 图元的那几处
+  // 写上 mm = mmToModel(1,uf)，dimGeom 读它，缺省 1（DXF 导入的标注因此行为不变）。
+  // ⚠ 生产者**不止一处** —— 见下面 stampDimMM 的注释（漏一处就是本轮 G 组的那 69~72mm 偏差）。
+  const AESTH_MM={
+    centerOv:6, holeOvMin:2, holeOvMax:5,        // 中心线外伸量（D32）
+    dimOff:20, dimOffSmall:18, dimOffTiny:16,    // 自动标注的尺寸线偏置
+    arrow:3, extOver:3,                          // 尺寸箭头长度 / 尺寸界线外伸
+    symTextMin:2,                                // 粗糙度、基准符号的文字下限
+    viewGapMin:16,                               // 三视图 / 等轴测的间距下限
+    tbMinH:20, tbMinW:90, tbTextMin:3,           // 标题栏（高 / 宽 / 字高）下限
+    svgTextMin:9,                                // 导出 SVG 里**标注**字高的下限
+    svgTextPx:12,                                // 导出 SVG 里普通文字的字高（原来是写死的 12）
+    // ---- 第十七轮 G 组探针补收的 4 处（同一个病，只是第一遍没扫到）----
+    // 探针 G 组把「整张图 inch×25.4 == mm」当不变式跑，结果 Frame/text 与 Dim/* 都不成立，
+    // 顺着 bbox 极值追下去，除 autoDims 漏盖章之外还挖出下面这几个漏网的下限：
+    bomTextMin:2.5,                              // 明细栏**数据格**文字下限（表头不参与缩放，见 TB()）
+    balloonMin:4,                                // 件号球标半径下限
+    measTextMin:3,                               // 测量工具「面积」标注的文字下限
+    measOff:8,                                   // 测量工具生成线性标注时的尺寸线偏置
+  };
+  // 兼容别名：D32 的代码与它的反向对照脚本都直接引用这三个名字，保留它们指向总表 ——
+  // 改名会让反向对照失效，而反向对照是「断言真的会 FAIL」的唯一凭据。
+  const CENTER_OV_MM=AESTH_MM.centerOv, HOLE_OV_MIN_MM=AESTH_MM.holeOvMin, HOLE_OV_MAX_MM=AESTH_MM.holeOvMax;
+  // 无量纲：孔中心线外伸量相对孔半径的过渡系数（不是 mm 常量，故不进总表）
+  const HOLE_OV_FRAC=0.25;
   // mm 常量 → 模型单位。uf = UNIT_MM[units]（1 模型单位 = 多少 mm）。
   // uf=1 时是精确的 `mm/1`，所以 mm 图纸的输出**逐字节不变**（本轮所有既有断言都跑在 mm 上）。
   const mmToModel=(mm,uf)=>mm/((+uf>0)?+uf:1);
+  // ---------- 第十七轮 D33：给 dim 图元盖上「1 mm 折成多少模型单位」（唯一真源） ----------
+  // dimGeom 的签名里没有 state，所以换算因子只能随图元带进去。**生产者有两处**，
+  // 而且它们互不经过对方 —— 这是本轮探针 G 组挖出来的坑：
+  //   ① partToPrimitives —— 零件自带的标注，以及 geom 零件里 DXF 导入的标注；
+  //   ② autoDims —— 自动标注，在 buildPrimitives 里被**单独**调用（不经 partToPrimitives）。
+  // 第一遍只在 ① 里盖了章，于是 inch 图纸上**自动标注**（autoDim 默认开启）全部漏盖：
+  // 箭头 / 界线外伸 / 符号字高按「3 模型单位」算，在 inch 下就是 3 inch = 76.2mm。
+  // 实测（G 组调试脚本，逐层包围盒）：linear 标注左边界偏 72.17mm、直径标注偏 69.44mm，
+  // 而整张图的图框是**照着内容包围盒**画的，于是连图框一起偏 76.50mm。
+  // 现在两处都调它；q.mm===undefined 的判据让它天然幂等，重复调用无害。
+  // ⚠ uf=1（mm 图纸）直接返回，一个字段都不加 → 输出与以前逐字节相同，既有断言不受影响。
+  const stampDimMM=(list,uf)=>{
+    if(+uf===1)return list;
+    const UMM=mmToModel(1,uf);
+    for(const q of list) if(q&&q.kind==="dim"&&q.mm===undefined) q.mm=UMM;
+    return list;
+  };
   function holeCross(prims,cx,cy,r,uf){
     const rr=Math.abs(+r||0);
     if(!(rr>0))return;                              // 半径非正没有中心线可言
@@ -1071,6 +1131,13 @@ const CadCore = (function(){
         prims.push(q);
       });
     }
+    // 第十七轮 D33：把「1 mm 折成多少模型单位」随 dim 图元带下去 —— dimGeom 拿不到 uf。
+    // 放在这里（而不是在 t==="dim" 分支里逐个 push 写）有两个好处：
+    //   ① 六个 push 分支一个都漏不掉；② geom 零件里 DXF 导入的标注也一起覆盖到
+    //      （它们在 inch 图纸上同样受那个 3mm 箭头下限影响）。
+    // ⚠ 这只是**两个生产者之一** —— autoDims 走 buildPrimitives 里另一条路，
+    //   由那里的 stampDimMM 兜住（G 组探针就是从这个缺口挖进去的）。
+    stampDimMM(prims,uf);
     // 退化图元过滤（第十一轮 D3 / D4 起，第十四轮 D15 扩到「全部退化形态」）。
     // 原来只拦「半径 ≤ 0 的圆 / 弧」；D15 实测还漏了两类：0 点折线（齿轮齿数 = 0）
     // 和含 NaN 坐标的图元（半径字段填了非数字串）。三类都由 primFinite 统一判定。
@@ -1111,8 +1178,15 @@ const CadCore = (function(){
     return minX>maxX?null:{minX,minY,maxX,maxY};
   }
 
-  function autoDims(part){
+  // uf = UNIT_MM[units]。第十七轮 D33：本函数里的尺寸线偏置（20 / 18 / 16）是以 mm 定的
+  // 观感常量，必须按单位折算 —— 否则 inch 图纸上尺寸线离零件 20 **英寸** = 508mm，
+  // 自动标注又默认开启，等于每张 inch 图纸都自动画出一堆跑到框外的尺寸。
+  // 默认 1 = mm，既有调用点（测试钩子）行为不变。
+  function autoDims(part,uf){
     const d=[]; const t=part.type;
+    const OFF=mmToModel(AESTH_MM.dimOff,uf),
+          OFF_S=mmToModel(AESTH_MM.dimOffSmall,uf),
+          OFF_T=mmToModel(AESTH_MM.dimOffTiny,uf);
     // 线性尺寸：长 / 宽 / 高 / 厚度 / 对边距 / 杆长
     const add=(p1,p2,angle,meas,text)=>d.push({kind:"dim",style:"linear",p1,p2,angle,meas,text,layer:"Dim"});
     // Ø 直径尺寸：圆 / 孔 / 分度圆。a = 引出线方向（度）
@@ -1142,15 +1216,15 @@ const CadCore = (function(){
     } else if(t==="plate"){
       const x=+part.x,y=+part.y,w=+part.w,h=+part.h;
       const fr=Math.max(0,Math.min(+part.filletR||0,Math.min(w,h)/2));
-      add([x,y],[x+w,y],0,[x+w/2,y-20],`${w}`);
-      add([x,y],[x,y+h],90,[x-20,y+h/2],`${h}`);
+      add([x,y],[x+w,y],0,[x+w/2,y-OFF],`${w}`);
+      add([x,y],[x,y+h],90,[x-OFF,y+h/2],`${h}`);
       if(fr>1e-6) addR([x+fr,y+fr],fr,225,`R${r4(fr)}`);      // 左下圆角半径
       holeDims(part.holes);
     } else if(t==="bracket"){
       const x=+part.x,y=+part.y,w=+part.w,h=+part.h,th=+(part.t||Math.min(w,h)*0.2);
-      add([x,y],[x+w,y],0,[x+w/2,y-20],`${w}`);
-      add([x,y],[x,y+h],90,[x-20,y+h/2],`${h}`);
-      add([x,y+h],[x+th,y+h],0,[x+th/2,y+h+20],`${th}`);
+      add([x,y],[x+w,y],0,[x+w/2,y-OFF],`${w}`);
+      add([x,y],[x,y+h],90,[x-OFF,y+h/2],`${h}`);
+      add([x,y+h],[x+th,y+h],0,[x+th/2,y+h+OFF],`${th}`);
       holeDims(part.holes);
     } else if(t==="tube"){
       const cx=+part.cx,cy=+part.cy,od=+part.od,idd=+(part.id||0);
@@ -1159,15 +1233,15 @@ const CadCore = (function(){
     } else if(t==="shaft"){
       const cx=+part.cx,cy=+part.cy,r=+part.r,kw=+part.kw,kd=+part.kd;
       addD([cx,cy],r,270,`%%C${Math.round(2*r)}`);
-      add([cx-kw/2,cy+r-kd],[cx+kw/2,cy+r-kd],0,[cx,cy+r-kd+16],`${kw}`);
+      add([cx-kw/2,cy+r-kd],[cx+kw/2,cy+r-kd],0,[cx,cy+r-kd+OFF_T],`${kw}`);
     } else if(t==="nut"){
       const cx=+part.cx,cy=+part.cy,s=+part.s,d=+part.d;
-      add([cx-s/2,cy],[cx+s/2,cy],0,[cx,cy-s/2-18],`${s}`);    // 对边距 s
+      add([cx-s/2,cy],[cx+s/2,cy],0,[cx,cy-s/2-OFF_S],`${s}`);    // 对边距 s
       addD([cx,cy],d/2,270,`%%C${d}`);
     } else if(t==="bolt"){
       const cx=+part.cx,cy=+part.cy,s=+part.s,k=+part.k,d=+part.d,l=+part.l;
       const hh=k;
-      add([cx+hh,cy-d/2],[cx+hh+l,cy-d/2],0,[cx+hh+l/2,cy-d/2-16],`${l}`);
+      add([cx+hh,cy-d/2],[cx+hh+l,cy-d/2],0,[cx+hh+l/2,cy-d/2-OFF_T],`${l}`);
       addD([cx+hh+l/2,cy],d/2,90,`%%C${d}`);
     } else if(t==="bearing"){
       const cx=+part.cx,cy=+part.cy,d=+part.d,D=+part.D;
@@ -1175,7 +1249,7 @@ const CadCore = (function(){
       addD([cx,cy],d/2,240,`%%C${d}`);
     } else if(t==="pin"){
       const cx=+part.cx,cy=+part.cy,d=+part.d,l=+part.l,r1=d/2,r2=r1+l/50;
-      add([cx-l/2,cy-r1],[cx+l/2,cy-r2],0,[cx,cy-r2-16],`${l}`);
+      add([cx-l/2,cy-r1],[cx+l/2,cy-r2],0,[cx,cy-r2-OFF_T],`${l}`);
       addD([cx+l/2,cy],r2,0,`%%C${r4(r2*2)}`);
     }
     return d;
@@ -1286,8 +1360,18 @@ const CadCore = (function(){
       // 给图元打上所属零件 id：2D 画布命中测试 / 拖拽移动靠它反查零件
       const tag=a=>{for(const o of a)o._pid=p._id;return a;};
       if(p.out2d!==false){ prims.push(...tag(xform(mirrorPrims(partToPrimitives(p,uf),p),px,py,rot,dx,dy))); }
-      if(p.autoDim){ prims.push(...tag(xform(mirrorPrims(autoDims(p),p),px,py,rot,dx,dy))); }
+      if(p.autoDim){ prims.push(...tag(xform(mirrorPrims(autoDims(p,uf),p),px,py,rot,dx,dy))); }
     });
+    // 第十七轮 D33：**第二个** dim 生产者 —— 上面 autoDims(p,uf) 的输出不经过
+    // partToPrimitives，所以要在这里补一次盖章。
+    //
+    // ⚠ 位置必须**早于 threeViews / titleBlockPrims**：titleBlockPrims 用
+    //   geomBBox(prims) 反推内容包围盒，而 primBBox 对 dim 图元要调 dimGeom ——
+    //   盖章晚一步，图框就是照「还没折算、在 inch 下大 25.4 倍的标注」算出来的。
+    //   实测症状：G 组图框左边比应有位置多出 76.5mm、明细栏文字整块下移 14.3mm，
+    //   而且**左留白 3.74 inch、右留白 0.90 inch** —— 同一个 padSide 不可能两边不等，
+    //   这就是「图框不是照着最终内容画的」的铁证。
+    stampDimMM(prims,uf);
     // 自动三视图 / 等轴测：由 3D 网格反推 2D 可见轮廓，追加后 2D 预览、DXF、SVG 三处同时生效
     if(state.views||state.iso) prims.push(...threeViews(state,{views:state.views!==false,iso:state.iso!==false}));
     // 图框 / 标题栏：基于内容包围盒生成，追加后 2D 预览、DXF、SVG 三处同时生效
@@ -1347,7 +1431,12 @@ const CadCore = (function(){
     const bb=geomBBox(prims);
     const w=Math.max(bb.maxX-bb.minX,1), h=Math.max(bb.maxY-bb.minY,1);
     const unit=Math.max(w,h);
-    const thh=Math.max(unit*0.12,20);            // 标题栏高度
+    // 第十七轮 D33：下面三个下限（20 / 90 / 3）都是以 mm 定的常量，inch 下必须折算 ——
+    // 不折算时一块 4.7×3.1 inch 的板上会挂一个 20 inch（508mm）高的标题栏。
+    // 注意标题栏的**大小**是按内容比例画的（unit*0.12 / unit*0.5），
+    // 而 GB/T 10609.1 规定标题栏在**纸上**是固定尺寸 —— 那件事另记在 G21，不在本轮。
+    const uf=UNIT_MM[state.units]||1;
+    const thh=Math.max(unit*0.12,mmToModel(AESTH_MM.tbMinH,uf));   // 标题栏高度
     const rh=thh/3;                              // 标题栏与明细栏共用行高，视觉上连成一体
     const padSide=unit*0.06;
     // 明细栏（GB/T 10609.1）：贴在标题栏正上方，行高与标题栏一致，**表头行在最下面**，
@@ -1367,7 +1456,7 @@ const CadCore = (function(){
     const out=[];
     const L=(a,b)=>out.push({kind:"line",p1:a,p2:b,layer:"Frame"});
     L([x0,y0],[x1,y0]); L([x1,y0],[x1,y1]); L([x1,y1],[x0,y1]); L([x0,y1],[x0,y0]);
-    const tw=Math.min(Math.max(unit*0.5,90), x1-x0);
+    const tw=Math.min(Math.max(unit*0.5,mmToModel(AESTH_MM.tbMinW,uf)), x1-x0);
     const tx=x1-tw, ty=y0, tx1=x1, ty1=y0+thh;
     L([tx,ty],[tx1,ty]); L([tx1,ty],[tx1,ty1]); L([tx1,ty1],[tx,ty1]); L([tx,ty1],[tx,ty]);
     const nrow=3, rh3=thh/nrow;
@@ -1379,7 +1468,7 @@ const CadCore = (function(){
     L([xm,ty],[xm,ty1]);
     // 第二道竖线只画上面两行：第三行留一个大格给「名称」（图纸名通常较长）
     L([xm2,ty],[xm2,ty+2*rh3]);
-    const fs=Math.max(rh3*0.42,3);
+    const fs=Math.max(rh3*0.42,mmToModel(AESTH_MM.tbTextMin,uf));
     const T=(x,y,v,al)=>out.push({kind:"text",p:[x,y],value:v,height:fs,layer:"Frame",align:al||"start"});
     const tb=state.tb||{};
     const rowY=i=>ty+rh3*(i+0.5);
@@ -1411,7 +1500,10 @@ const CadCore = (function(){
       const xs=[bx0];let acc=0;
       for(const f of CW){acc+=f;xs.push(bx0+tw*acc);}
       for(let i=1;i<xs.length-1;i++)L([xs[i],by0],[xs[i],by1]);
-      const fsb=Math.max(rh*0.40,2.5);
+      // 第十七轮 D33（补）：2.5 是以 mm 定的**数据格**文字下限，inch 下必须折算 ——
+      // 不折算时它会压过 rh*0.40（inch 下只有 0.105），让每个明细栏格子里的字变成
+      // 2.5 inch = 63.5mm 高，整块明细栏被撑成两倍高（G 组实测 Frame/text 高 60.95 vs 49.41）。
+      const fsb=Math.max(rh*0.40,mmToModel(AESTH_MM.bomTextMin,uf));
       // 数据单元格按**自己那一列的宽度**缩字号 / 必要时截断：文字不许越到隔壁列去。
       // 以前这里一律用固定 fsb —— 规格文案一长就压到「质量」列上（G18 之后必现）。
       //
@@ -1446,7 +1538,9 @@ const CadCore = (function(){
     const ballInfo=[];
     let rb=0;                                   // 球标半径（块外要用来写布局快照，故提到块外）
     if(state.balloons&&rows.length){
-      rb=Math.max(thh*0.22,4);
+      // 第十七轮 D33（补）：球标半径下限 4 也是 mm 口径（与 thh*0.22 一起折进模型单位）。
+      // 漏折算时 inch 图上球标半径 4 inch = 101.6mm —— 比一块 120mm 的板还大。
+      rb=Math.max(thh*0.22,mmToModel(AESTH_MM.balloonMin,uf));
       const blockTop=ty1+bomH;                    // 「标题栏 + 明细栏」的上边界
       const placed=[];
       const clamp=(v,lo,hi)=>v<lo?lo:v>hi?hi:v;
@@ -1882,6 +1976,38 @@ const CadCore = (function(){
       L.push("    endloop");L.push("  endfacet");}
     L.push("endsolid "+name);return [L.join("\n")+"\n",tris.length];}
 
+  // ---------- STEP 的长度单位声明（第十七轮 D35） ----------
+  // STEP 是「显式单位」格式：长度单位**必须由文件自己声明**。原来 toSTEP / toSTEPAdvanced
+  // 都只写 FILE_SCHEMA，一个单位实体都没有 —— 接收方（多数 CAD）按默认 mm 读，
+  // inch 模型于是被读成 25.4 倍小的零件，而且没有任何提示。
+  // 铁证：同一个文件的 DXF 导出早就正确声明了 `$INSUNITS`（见 toDXF 的 HEADER 段），
+  // 只有 STEP 漏了 —— 两种格式两套口径。
+  //
+  // 口径与 DXF 保持一致：**声明模型自己的单位**，不改任何坐标数值。
+  //   mm / cm / m → SI_UNIT 前缀（.MILLI. / $ / $）
+  //   inch       → CONVERSION_BASED_UNIT('INCH', 25.4mm)  （AP203 标准写法）
+  // 同时补上 STEP 强制的平面角 / 立体角单位、不确定度与 GEOMETRIC_REPRESENTATION_CONTEXT，
+  // 以及引用 brep 的 SHAPE_REPRESENTATION —— 否则上下文没有归属，严格解析器仍会判为不完整。
+  const STEP_SI_PREFIX={mm:".MILLI.",cm:"$",m:"$"};
+  function stepUnitEntities(E,nextId,brepId,units){
+    let id=nextId;
+    const len0=id++;E.push(`#${len0} = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(${STEP_SI_PREFIX[units]||".MILLI."}, .METRE.) ) ;`);
+    let len=len0;
+    if((UNITS_MAP[units]||4)===1){                    // 1 = inch（与 DXF $INSUNITS 同一张表）
+      const dx=id++;E.push(`#${dx} = DIMENSIONAL_EXPONENTS( 1., 0., 0., 0., 0., 0., 0. ) ;`);
+      const mv=id++;E.push(`#${mv} = LENGTH_MEASURE_WITH_UNIT( LENGTH_MEASURE( 25.4 ), #${len0} ) ;`);
+      len=id++;E.push(`#${len} = ( CONVERSION_BASED_UNIT( 'INCH', #${mv} ) LENGTH_UNIT() NAMED_UNIT( #${dx} ) ) ;`);
+    }
+    const ang=id++;E.push(`#${ang} = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($, .RADIAN.) ) ;`);
+    const sol=id++;E.push(`#${sol} = ( NAMED_UNIT(*) SI_UNIT($, .STERADIAN.) SOLID_ANGLE_UNIT() ) ;`);
+    const unc=id++;E.push(`#${unc} = UNCERTAINTY_MEASURE_WITH_UNIT( LENGTH_MEASURE( 1.E-07 ), #${len}, 'distance_accuracy_value', 'confusion accuracy' ) ;`);
+    const ctx=id++;E.push(`#${ctx} = ( GEOMETRIC_REPRESENTATION_CONTEXT( 3 ) `
+      +`GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT( ( #${unc} ) ) `
+      +`GLOBAL_UNIT_ASSIGNED_CONTEXT( ( #${len}, #${ang}, #${sol} ) ) `
+      +`REPRESENTATION_CONTEXT( 'CAD Workbench', '3D' ) ) ;`);
+    const rep=id++;E.push(`#${rep} = SHAPE_REPRESENTATION( 'CAD Workbench', ( #${brepId} ), #${ctx} ) ;`);
+    return {len,ctx,rep,nextId:id};
+  }
   // ---------- STEP (ISO 10303-21) faceted_brep 文本生成 ----------
   function toSTEP(state,name="CAD"){
     const solids=buildSolidContours(state);const tris=[];
@@ -1903,6 +2029,8 @@ const CadCore = (function(){
     });
     const shell=id++;E.push(`#${shell} = CLOSED_SHELL( ' ', ( ${faceIds.map(x=>'#'+x).join(', ')} ) ) ;`);
     const brep=id++;E.push(`#${brep} = FACETED_BREP( ' ', #${shell} ) ;`);
+    // 第十七轮 D35：补长度单位声明 / 几何表示上下文 / 形状表示（见 stepUnitEntities）
+    stepUnitEntities(E,id,brep,state.units);
     const now=new Date().toISOString().replace(/[-:]/g,'').split('.')[0];
     let s="ISO-10303-21;\nHEADER;\n";
     s+=`FILE_DESCRIPTION( ( '' ), 'CAD Workbench' );\n`;
@@ -2072,7 +2200,9 @@ const CadCore = (function(){
       if(v[1]<mny)mny=v[1]; if(v[1]>mxy)mxy=v[1];
       if(v[2]<mnz)mnz=v[2]; if(v[2]>mxz)mxz=v[2];
     }
-    const gap=Math.max((mxx-mnx+mxy-mny+mxz-mnz)/9,16);
+    // 第十七轮 D33：间距下限 16 是以 mm 定的常量，inch 图纸上 16 inch = 406mm ——
+    // 三个视图会被推到很远，而且「长对正 / 高平齐」的观感全没了。
+    const gap=Math.max((mxx-mnx+mxy-mny+mxz-mnz)/9,mmToModel(AESTH_MM.viewGapMin,UNIT_MM[state.units]||1));
     // 三视图布局参数：左视图水平偏移 dxL、俯视图垂直偏移 dyT。
     // 记到 _viewInfo 里供回归测试校验「长对正 / 高平齐 / 宽相等」。
     const dxL=(mxx-mny)+gap, dyT=(mnz+mny)-gap;
@@ -2116,7 +2246,7 @@ const CadCore = (function(){
   }
 
   // ---------- DXF R2010 文本生成 ----------
-  function primToDXF(p){
+  function primToDXF(p,uf){
     const L=[];const lay=p.layer||"Part";
     // 细实线（第十五轮 G18 / 螺纹牙底）：DXF 里用 370 组码写线宽（单位 1/100 mm）。
     // 0.25mm 是 GB 里「细实线」的常用值，而轮廓默认 0.5mm（BYLAYER）。
@@ -2138,7 +2268,7 @@ const CadCore = (function(){
     // 也能原样读回来（往返闭环，见 cad_verify11 的往返用例）。
     // 几何上也没有损失：剖面线本来就是「一组平行线段」。
     else if(p.kind==="hatch"){
-      const HL=hatchLines(p.loops,p.angle,p.spacing);
+      const HL=hatchLines(p.loops,p.angle,hatchSpacingToModel(p.spacing,uf));
       for(const [a,b] of HL)L.push("0\nLINE\n8\n"+lay,`10\n${a[0]}\n20\n${a[1]}`,`11\n${b[0]}\n21\n${b[1]}`);
     }
     return L.join("\n")+"\n";
@@ -2146,8 +2276,15 @@ const CadCore = (function(){
   // 统一算出标注的可见几何（线段 + 文字），DXF / SVG / 画布 / 包围盒 / 命中测试五处共用，
   // 避免同一套标注逻辑写五遍而走样。返回 {lines:[[a,b],...], text:{p,v,h,rot}}
   // 四种样式：linear（默认，线性）｜radius（R 半径）｜diameter（Ø 直径）｜angle（角度）
+  // 第十七轮 D33：本函数里的箭头长 / 尺寸界线外伸 / 符号字高下限，在国标里都是以 mm 定的
+  // 观感常量（箭头约 3mm）。但 dimGeom 拿不到 uf —— 它被画布 / SVG / DXF / 包围盒 /
+  // 命中测试五处调用，签名里根本没有 state。所以换算因子随图元带进来：
+  // p.mm = mmToModel(1,uf)，由 partToPrimitives 生成 dim 图元时写上。
+  // 缺省 1 → DXF 导入的标注（没有 mm 字段）行为与以前逐字节相同。
   function dimGeom(p){
     const lines=[];
+    const U=(+p.mm>0)?+p.mm:1;                     // 1 mm 折成模型单位
+    const ARROW=AESTH_MM.arrow*U, EXTOVER=AESTH_MM.extOver*U, SYMTEXT=AESTH_MM.symTextMin*U;
     // V 形箭头：tip 为箭尖，dir 为箭头指向；两条倒刺落在 tip − dir·s 两侧
     const arrow=(tip,dir,s)=>{
       const px=-dir[1],py=dir[0];
@@ -2184,7 +2321,7 @@ const CadCore = (function(){
         for(let i=0;i<N;i++)lines.push([pts[i],pts[i+1]]);
       }
       const tp=R(2*h*c60+0.75*h, 2*h*s60+h*0.45);
-      return {lines,text:{p:tp,v:p.text!=null?p.text:"Ra 3.2",h:Math.max(h*0.4,2),rot:r4(+p.dir||0)}};
+      return {lines,text:{p:tp,v:p.text!=null?p.text:"Ra 3.2",h:Math.max(h*0.4,SYMTEXT),rot:r4(+p.dir||0)}};
     }
     // ---------- 基准符号（第十五轮 P2 / GB/T 1182） ----------
     // 局部几何，h = 符号高度（取 p.r），三角底边中点落在零件表面上：
@@ -2215,11 +2352,11 @@ const CadCore = (function(){
       lines.push([ap, R(0, 1.25*h)]);
       const k1=R(-0.6*h, 1.25*h), k2=R(0.6*h, 1.25*h), k3=R(0.6*h, 2.25*h), k4=R(-0.6*h, 2.25*h);
       lines.push([k1,k2]); lines.push([k2,k3]); lines.push([k3,k4]); lines.push([k4,k1]);
-      return {lines,text:{p:R(0, 1.75*h),v:p.text!=null?p.text:"A",h:Math.max(h*0.5,2),rot:r4(+p.dir||0)}};
+      return {lines,text:{p:R(0, 1.75*h),v:p.text!=null?p.text:"A",h:Math.max(h*0.5,SYMTEXT),rot:r4(+p.dir||0)}};
     }
     if(p.style==="radius"||p.style==="diameter"){
       const [cx,cy]=p.c,r=Math.abs(+p.r)||0,a=(p.a||0)*D2R;
-      const d=[Math.cos(a),Math.sin(a)],size=Math.max(3,r*0.22);
+      const d=[Math.cos(a),Math.sin(a)],size=Math.max(ARROW,r*0.22);
       if(p.style==="diameter"){
         const a1=[cx-d[0]*r,cy-d[1]*r],a2=[cx+d[0]*r,cy+d[1]*r];
         lines.push([a1,a2]);
@@ -2245,21 +2382,21 @@ const CadCore = (function(){
       // 两条边长（由顶点向弧端稍作延伸，形成夹角）
       lines.push([[vx,vy],[vx+rr*1.15*Math.cos(a1),vy+rr*1.15*Math.sin(a1)]]);
       lines.push([[vx,vy],[vx+rr*1.15*Math.cos(a1+sw),vy+rr*1.15*Math.sin(a1+sw)]]);
-      const as=Math.max(3,rr*0.18);
+      const as=Math.max(ARROW,rr*0.18);
       arrow(pts[0],[Math.sin(a1),-Math.cos(a1)],as);
       arrow(pts[N],[-Math.sin(a1+sw),Math.cos(a1+sw)],as);
       const am=a1+sw/2;
       return {lines,text:{p:[vx+rr*0.6*Math.cos(am),vy+rr*0.6*Math.sin(am)],
-        v:p.text!=null?p.text:r4(sw/D2R)+"%%D",h:Math.max(3,rr*0.22),rot:0}};
+        v:p.text!=null?p.text:r4(sw/D2R)+"%%D",h:Math.max(ARROW,rr*0.22),rot:0}};
     }
     // 线性（默认）
     const [x1,y1]=p.p1,[x2,y2]=p.p2,ang=(p.angle||0)*D2R;
     const dir=[Math.cos(ang),Math.sin(ang)],perp=[-Math.sin(ang),Math.cos(ang)];
     const off=(p.meas[0]-x1)*perp[0]+(p.meas[1]-y1)*perp[1];
     const d1=[x1+perp[0]*off,y1+perp[1]*off],d2=[x2+perp[0]*off,y2+perp[1]*off];
-    const len=Math.hypot(d2[0]-d1[0],d2[1]-d1[1]),size=Math.max(3,len*0.12);
-    lines.push([[x1,y1],[x1+perp[0]*(off+3),y1+perp[1]*(off+3)]]);
-    lines.push([[x2,y2],[x2+perp[0]*(off+3),y2+perp[1]*(off+3)]]);
+    const len=Math.hypot(d2[0]-d1[0],d2[1]-d1[1]),size=Math.max(ARROW,len*0.12);
+    lines.push([[x1,y1],[x1+perp[0]*(off+EXTOVER),y1+perp[1]*(off+EXTOVER)]]);
+    lines.push([[x2,y2],[x2+perp[0]*(off+EXTOVER),y2+perp[1]*(off+EXTOVER)]]);
     lines.push([d1,d2]);
     arrow(d1,[-dir[0],-dir[1]],size);
     arrow(d2,dir,size);
@@ -2370,7 +2507,7 @@ const CadCore = (function(){
     return {body,blk};
   }
   // 剖面线 → DXF HATCH 实体（预定义 ANSI31 图案 + 折线边界路径）
-  function hatchEntityDXF(p){
+  function hatchEntityDXF(p,uf){
     const loops=p.loops||[];
     if(!loops.length)return "";
     let s="0\nHATCH\n8\nHatch\n10\n0.0\n20\n0.0\n30\n0.0\n210\n0.0\n220\n0.0\n230\n1.0\n"+
@@ -2384,12 +2521,15 @@ const CadCore = (function(){
     // 97=源边界对象数（0，本标注不与其它实体关联）；75/76=样式/图案类型；52/41=角度/比例；
     // 47=图案像素尺寸；98=种子点数。76=1（预定义）时，图案定义由 CAD 自带的 acad.pat 提供，
     // 不必自己写 78/53/43/44/45/46/79/49 那一串 —— 少写一大段就少一大段出错的机会。
-    s+="97\n0\n75\n0\n76\n1\n52\n"+DXF_F4(p.angle||45)+"\n41\n1.0\n47\n"+DXF_F4(Math.max(p.spacing||3,0.01))+"\n98\n0\n";
+    s+="97\n0\n75\n0\n76\n1\n52\n"+DXF_F4(p.angle||45)+"\n41\n1.0\n47\n"+DXF_F4(Math.max(hatchSpacingToModel(p.spacing,uf),0.01))+"\n98\n0\n";
     return s;
   }
   function toDXF(state,opts){
     opts=opts||{};
     const prims=buildPrimitives(state);
+    // 第十七轮 G20：剖面线间距是**纸面量**，DXF 是模型空间（$INSUNITS 声明模型单位），
+    // 所以要按 1:1 口径折成模型单位再写出去 —— 与画布 / 导出 SVG 同一口径。
+    const uf=UNIT_MM[state.units]||1;
     const layers=new Map();for(const k in DEFAULT_LAYERS)layers.set(k,DEFAULT_LAYERS[k]);
     prims.forEach(p=>{if(p.layer)layers.set(p.layer,DEFAULT_LAYERS[p.layer]||7);});
     // 两个开关都是**默认关闭**：打开后产出的实体集合与原来不同，
@@ -2404,7 +2544,7 @@ const CadCore = (function(){
           const r=dimEntityDXF(p,bn);
           blocks+=r.blk;dimEnts+=r.body;
         } else if(useHatch&&p.kind==="hatch"){
-          hatchEnts+=hatchEntityDXF(p);
+          hatchEnts+=hatchEntityDXF(p,uf);
         }
       }
     }
@@ -2428,7 +2568,7 @@ const CadCore = (function(){
       // 被实体化的那两类要跳过「视觉几何」那条老路，否则同一处会画两遍
       if(useDim&&p.kind==="dim")continue;
       if(useHatch&&p.kind==="hatch")continue;
-      s+=primToDXF(p);
+      s+=primToDXF(p,uf);
     }
     s+=dimEnts+hatchEnts;
     s+="0\nENDSEC\n0\nEOF\n";
@@ -2478,16 +2618,33 @@ const CadCore = (function(){
     if(/HATCH|SECTION|剖面/.test(n))return "Hatch";
     return "Part";
   }
+  // DXF 导入限制：浏览器端文件/实体上限避免大图在解析或渲染时占满内存。
+  const MAX_DXF_IMPORT_BYTES=10*1024*1024;
+  const MAX_DXF_IMPORT_TEXT_CHARS=10*1024*1024;
+  const MAX_DXF_IMPORT_GROUP_PAIRS=500000;
+  const MAX_DXF_IMPORT_ENTITIES=50000;
+  const MAX_DXF_IMPORT_PRIMITIVES=100000;
   // DXF 是「两行一组码」的文本格式：奇数行是组码，偶数行是值。
-  // 容错：跳过 BOM、空行、非数字组码行（某些导出器会带注释）。
+  // 容错：跳过 BOM、空行、非数字组码行（某些导出器会带注释）；逐行读取避免先 split 出海量临时行数组。
   function dxfPairs(text){
-    const raw=String(text==null?"":text).replace(/^\uFEFF/,"").split(/\r\n|\r|\n/);
-    const out=[];
-    for(let i=0;i<raw.length;){
-      const cs=raw[i].trim();
-      if(cs===""||!/^[+-]?\d+$/.test(cs)){i++;continue;}
-      out.push([parseInt(cs,10), i+1<raw.length?raw[i+1]:""]);
-      i+=2;
+    const source=String(text==null?"":text).replace(/^\uFEFF/,"");
+    if(source.length>MAX_DXF_IMPORT_TEXT_CHARS)
+      throw new Error("DXF 文本超过 10 Mi 字符上限；请拆分图纸后导入");
+    const out=[];let pos=0;const lineBreak=/\r\n|\r|\n/g;
+    const nextLine=()=>{
+      if(pos>=source.length)return null;
+      lineBreak.lastIndex=pos;
+      const match=lineBreak.exec(source),end=match?match.index:source.length;
+      const line=source.slice(pos,end);
+      pos=match?lineBreak.lastIndex:source.length;
+      return line;
+    };
+    while(pos<source.length){
+      const cs=nextLine().trim();
+      if(cs===""||!/^[+-]?\d+$/.test(cs))continue;
+      out.push([parseInt(cs,10),nextLine()||""]);
+      if(out.length>MAX_DXF_IMPORT_GROUP_PAIRS)
+        throw new Error(`DXF 超过 ${MAX_DXF_IMPORT_GROUP_PAIRS.toLocaleString("en-US")} 个组码对上限；请拆分图纸后导入`);
     }
     return out;
   }
@@ -2530,6 +2687,13 @@ const CadCore = (function(){
       }
     }
     const doc={insunits:null,layers:{},ltypes:{},blocks:{},entities:[]};
+    let entityCount=0;
+    const countEntities=ents=>{
+      entityCount+=ents.length;
+      if(entityCount>MAX_DXF_IMPORT_ENTITIES)
+        throw new Error("DXF 实体（含块定义）超过 50,000 项上限；请拆分图纸后导入");
+      return ents;
+    };
     for(const s of secs){
       const recs=dxfRecords(s.v);
       if(s.name==="HEADER"){
@@ -2564,12 +2728,12 @@ const CadCore = (function(){
             const base=[recNum(r,10,0),recNum(r,20,0)];
             const body=[];let j=i+1;
             while(j<recs.length&&recs[j].t!=="ENDBLK"){body.push(recs[j]);j++;}
-            doc.blocks[name]=Object.assign(dxfBlockEnts(body),{base});
+            doc.blocks[name]=Object.assign(countEntities(dxfBlockEnts(body)),{base});
             i=j+1;
           } else i++;
         }
       } else if(s.name==="ENTITIES"){
-        doc.entities=dxfBlockEnts(recs);
+        doc.entities=countEntities(dxfBlockEnts(recs));
       }
     }
     return doc;
@@ -3007,8 +3171,11 @@ const CadCore = (function(){
     opts=opts||{};
     const counts={},skipped={},layerMap={},unsupported=new Set();
     const byLayer=new Map();
+    let primitiveCount=0;
     const push=(prim,srcLayer)=>{
       if(!prim)return;
+      if(++primitiveCount>MAX_DXF_IMPORT_PRIMITIVES)
+        throw new Error("DXF 展开后图元超过 100,000 项上限；请拆分图纸后导入");
       if(!byLayer.has(srcLayer))byLayer.set(srcLayer,[]);
       byLayer.get(srcLayer).push(prim);
     };
@@ -3164,8 +3331,10 @@ const CadCore = (function(){
       for(const k of ["p1","p2","meas","c","v"])if(Array.isArray(o[k]))o[k]=S(o[k]);
       if(isFinite(o.r))o.r=o.r*f;
       return o;}
-    if(q.kind==="hatch")return {...q,loops:(q.loops||[]).map(l=>(l||[]).map(S)),
-      spacing:(+q.spacing||0)*f};
+    // 第十七轮 G20：剖面线的**间距**不跟着缩放 —— 它是纸面量（纸面 mm），
+    // 与闭环顶点（模型坐标）不是一个口径。缩放它会让「切换单位后剖面线变疏/变密」，
+    // 而那正是 G20 要修掉的两个症状之一。
+    if(q.kind==="hatch")return {...q,loops:(q.loops||[]).map(l=>(l||[]).map(S))};
     return q;
   }
 
@@ -3374,7 +3543,7 @@ const CadCore = (function(){
       // 注意线宽必须走 f(lw*…)，它已经按打印比例 k 换算过，
       // 直接写死 0.9 会在 1:2 图上画成 1.8mm 粗。
       else if(p.kind==="hatch"){
-        for(const [a,b] of hatchLines(p.loops,p.angle,p.spacing)){
+        for(const [a,b] of hatchLines(p.loops,p.angle,hatchSpacingToModel(p.spacing,k))){
           const A=map(...a),B=map(...b);
           body+=`<line x1="${f(A[0])}" y1="${f(A[1])}" x2="${f(B[0])}" y2="${f(B[1])}" stroke="${c}" stroke-width="${f(lw*THIN_RATIO)}"/>`;
         }
@@ -3680,10 +3849,17 @@ ${body}
         A+=0.5*Math.hypot(ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]);
       }
     }
-    return {volume:V,area:A}; // mm^3, mm^2
+    // ⚠ 单位是**模型单位**（mm 图纸下恰好等于 mm³/mm²，inch 图纸下是 inch³/inch²）。
+    // 本函数不做任何单位换算 —— 换算由消费点走 volToCm3 完成（第十七轮 D36：
+    // 原来这里的注释直接写「mm^3, mm^2」，三处消费点就照着它写死 /1000，inch 下差 16387 倍）。
+    // 注释写错会直接写成错的代码 —— 与第十六轮 D29 的函数头注释是同一个坑。
+    return {volume:V,area:A}; // 模型单位³ / 模型单位²
   }
   function toSVG(state){
     const prims=buildPrimitives(state);
+    // 第十七轮 D33：本函数导出的是**模型空间** SVG（viewBox 未缩放，1 用户单位 = 1 模型单位），
+    // 所以下面那个「字高下限 9」是 mm 常量，要除以 uf 才等于模型单位。
+    const uf=UNIT_MM[state.units]||1;
     const bb=geomBBox(prims);
     const pad=12,W=bb.maxX-bb.minX+2*pad,H=bb.maxY-bb.minY+2*pad;
     const map=(x,y)=>[(x-bb.minX+pad).toFixed(3),(-y+bb.maxY+pad).toFixed(3)];
@@ -3699,6 +3875,12 @@ ${body}
       // 用一个变量而不是在四处各写一次 —— 四份写死的话，
       // 以后调粗细必然只改到其中两三处，画布与 SVG 就不一致了。
       const sw=p.thin?1:1.4;
+      // 第十七轮 D33：画布上「文字一律 12px」是有意的**屏幕**决策（文字要始终看得清，
+      // 不跟着缩放变小）。但本函数导出的是**模型空间文件**，那里的 12 是 12 个模型单位 ——
+      // inch 图纸上就是 12 inch（比 4.7 inch 的零件还大）。所以文件这一路要按 uf 折算：
+      // 折算后「字高 / 零件尺寸」的比值在两种单位下相同，这才是「同一张图换一种单位写」。
+      // ⚠ 用 svgTextPx(12) 而不是 svgTextMin(9)：后者是**标注**字高的下限，两者不是一回事。
+      const fontPx=mmToModel(AESTH_MM.svgTextPx,uf);
       if(p.kind==="line"){const a=map(p.p1[0],p.p1[1]),b=map(p.p2[0],p.p2[1]);body+=`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${c}" stroke-width="${sw}"${da}/>`;}
       else if(p.kind==="circle"){const a=map(p.center[0],p.center[1]);body+=`<circle cx="${a[0]}" cy="${a[1]}" r="${p.radius.toFixed(3)}" fill="none" stroke="${c}" stroke-width="${sw}"${da}/>`;}
       else if(p.kind==="arc"){const a=map(p.center[0],p.center[1]);const large=(p.a2-p.a1)>180?1:0;
@@ -3708,7 +3890,7 @@ ${body}
       else if(p.kind==="polyline"){const pts=p.points.map(pt=>map(pt[0],pt[1]).join(",")).join(" ");
         body+=p.closed?`<polygon points="${pts}" fill="none" stroke="${c}" stroke-width="${sw}"${da}/>`
                        :`<polyline points="${pts}" fill="none" stroke="${c}" stroke-width="${sw}"${da}/>`;}
-      else if(p.kind==="text"){const a=map(p.p[0],p.p[1]);const anc=p.align==="start"?"start":p.align==="end"?"end":"middle";body+=`<text x="${a[0]}" y="${a[1]}" font-size="12" fill="${c}" text-anchor="${anc}" dominant-baseline="middle">${disp(p.value)}</text>`;}
+      else if(p.kind==="text"){const a=map(p.p[0],p.p[1]);const anc=p.align==="start"?"start":p.align==="end"?"end":"middle";body+=`<text x="${a[0]}" y="${a[1]}" font-size="${fontPx.toFixed(3)}" fill="${c}" text-anchor="${anc}" dominant-baseline="middle">${disp(p.value)}</text>`;}
       else if(p.kind==="dim"){const g=dimGeom(p);
         for(const [a,b] of g.lines){const A=map(a[0],a[1]),B=map(b[0],b[1]);
           body+=`<line x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}" stroke="${c}" stroke-width="1"/>`;}
@@ -3716,10 +3898,10 @@ ${body}
         // 文字旋转：与画布一致（画布是 ctx.rotate(-rot)），所以 SVG 用 rotate(-rot)。
         // 只在非零时加 transform —— 零旋转时保持输出与既有断言逐字节一致。
         const rotAttr=g.text.rot?` transform="rotate(${-g.text.rot} ${t[0]} ${t[1]})"`:"";
-        body+=`<text x="${t[0]}" y="${t[1]}"${rotAttr} font-size="${Math.max(9,g.text.h).toFixed(1)}" fill="${c}" text-anchor="middle" dominant-baseline="middle">${disp(g.text.v)}</text>`;}
+        body+=`<text x="${t[0]}" y="${t[1]}"${rotAttr} font-size="${Math.max(mmToModel(AESTH_MM.svgTextMin,uf),g.text.h).toFixed(1)}" fill="${c}" text-anchor="middle" dominant-baseline="middle">${disp(g.text.v)}</text>`;}
       // 剖面线：线宽 0.9（比轮廓的 1.4 细一档），与屏幕上「剖面线比轮廓淡」的观感一致
       else if(p.kind==="hatch"){
-        for(const [a,b] of CadCore.hatchLines(p.loops,p.angle,p.spacing)){
+        for(const [a,b] of CadCore.hatchLines(p.loops,p.angle,CadCore.hatchSpacingToModel(p.spacing,uf))){
           const A=map(a[0],a[1]),B=map(b[0],b[1]);
           body+=`<line x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}" stroke="${c}" stroke-width="0.9"/>`;
         }
@@ -3811,7 +3993,26 @@ ${body}
   /* ===== 第十轮 G7：剖面线（hatch）===== */
   // 默认剖面参数。45° 是 GB/T 4457.5 里金属件剖面线最常用的方向；
   // 间距 3mm 在 1:1 的 A4 上疏密适中（同一零件全图必须一致，这是标准要求）。
+  //
+  // ⚠ 第十七轮 G20：`spacing` 的**单位口径**是「**纸面 mm**（1:1 下的间距）」，不是模型单位。
+  // 以前它是模型单位，于是同一个 3 有两种坏法：
+  //   ① 随出图比例塌陷 —— 纸面间距 = 3k。实测 A4 适应图幅：零件 120mm → k=2.065 → 6.20mm（过疏）；
+  //      零件 3000mm → k=0.092 → **0.276mm**，比 0.25mm 的线宽还小，整块糊成实心、轮廓被吃掉。
+  //   ② 随单位变化 —— inch 图纸上新零件的默认间距是 3 **inch** = 76.2mm，整块板上只剩 1~2 条线。
+  // 改成纸面量之后两条一起修好：inch 下默认仍是「纸上 3mm」，1:10 的图也仍是「纸上 3mm」。
+  // 与 D29（线宽）/ D32（中心线外伸）同族，只是这一个量本来就该按纸面定。
   const HATCH_DEF = {angle:45, spacing:3};
+  // 纸面 mm 的剖面线间距 → 模型单位。denom = 「多少 mm 对应 1 个模型单位」：
+  //   打印（sheetSVG）→ P.scale（纸 mm / 模型单位）
+  //   屏幕 / DXF / 导出 SVG → uf = UNIT_MM[units]（即 1:1 口径）
+  // 下限 1e-6 与 FIELD_RULE 的 hatchSpacing:{min:1e-6} 对齐：间距 0 会让 hatchLines
+  // 直接返回空数组（「勾还打着、图上一条线都没有」），这里不给它这个机会。
+  // ⚠ 唯一**不能**走这里的是 dimGeom 里基准符号的实心三角填充：那里传的是 h*0.14，
+  //   是「符号高度的比例」，属于几何派生量，本来就不该按纸面折。
+  const hatchSpacingToModel=(paperMM,denom)=>{
+    const d=(+denom>0)?+denom:1;
+    return Math.max(Math.abs(+paperMM||0)/d,1e-6);
+  };
   // 可以出剖面线的零件类型。**刻意排除 bracket 与 bolt**：它们的 2D 轮廓是「两条互相
   // 重叠 / 贴边的闭环」，串链器只能给出一条「来回走了两遍某条边」的闭合行走，
   // 那两遍在奇偶裁剪里贡献一对重合交点、相互抵消，结果是**静默地少画一块**：
@@ -4128,7 +4329,21 @@ ${body}
 
   function toGCode(state,opts){
     const o=Object.assign({},GCODE_DEF,opts||{});
-    const prims=buildPrimitives(state);
+    // 第十七轮 D34：程序头写死 `G21 ; 毫米`（下面 out.push 那行），而坐标原来直接取模型值 ——
+    // inch 图纸上就是「坐标是英寸、声明是毫米」，机床按 25.4 倍缩小切，料直接报废。
+    // 铁证：同一个文件的 DXF 导出早就正确声明了 `$INSUNITS`，只有 G-code 两种口径并存。
+    //
+    // 做法：**把图元先折成 mm**，后面全部流程（串链 / 刀补 / 顺序优化 / 引入引出 / 输出 /
+    // 统计）都在 mm 下跑。这样一次修好四处：
+    //   · X/Y 坐标与 G21 一致；
+    //   · 「轮廓长 / 空程 / 刀补偏移」这些注释里的 mm 是真的 mm；
+    //   · 与 UI 上那些以 mm 填的参数（刀具直径 / 精加工余量 / 引入长度 / 切深）同口径 ——
+    //     否则刀补偏移会按 mm 算、加到 inch 坐标上，等于偏了 25.4 倍；
+    //   · 圆弧的 I/J 与半径也跟着折。
+    // uf=1（mm 图纸）时是恒等变换，输出逐字节不变。
+    const uf=UNIT_MM[state.units]||1;
+    const prims0=buildPrimitives(state);
+    const prims=uf===1?prims0:prims0.map(q=>scalePrim(q,uf));
     let paths=chainSegs(gcodeSegs(prims,o.layers));
     if(!paths.length)return {code:null,n:0,segs:0,passes:0,rapid:0,comp:0,compSkipped:0,lead:0,optimized:0,
       pathList:[],leadList:[],mill:o.mode!=="laser",paths:[]};
@@ -4331,6 +4546,8 @@ ${body}
     }
     const shell=id++;E.push(`#${shell} = CLOSED_SHELL( ' ', ( ${faceIds.map(x=>"#"+x).join(", ")} ) ) ;`);
     const brep=id++;E.push(`#${brep} = MANIFOLD_SOLID_BREP( ' ', #${shell} ) ;`);
+    // 第十七轮 D35：补长度单位声明 / 几何表示上下文 / 形状表示（见 stepUnitEntities）
+    stepUnitEntities(E,id,brep,state.units);
     const now=new Date().toISOString().replace(/[-:]/g,"").split(".")[0];
     let s="ISO-10303-21;\nHEADER;\n";
     s+=`FILE_DESCRIPTION( ( '' ), 'CAD Workbench advanced_brep' );\n`;
@@ -4343,6 +4560,16 @@ ${body}
   return {buildPrimitives,buildSolidContours,solidFacets,toDXF,toSTL,toSTEP,toSTEPAdvanced,toSVG,partVolume,specFromState,DEFAULT_LAYERS,UNITS_MAP,threeViews,meshEdges,projEdges,toGCode,dimGeom,gcodeSegs,chainSegs,autoDims,mirrorPrims,partToPrimitives,viewInfo:_viewInfo,ringSampler,ringBandAngles,
     // 第十四轮：零件元信息搬进内核（明细栏要用）+ 图元可用性判据
     TYPE_LABEL,MATERIALS,matName,partDensity,partSpec,isBomPart,bomRows,DEFAULT_DENSITY,primFinite,
+    // 第十七轮 D33：观感常量总表（mm 口径，唯一真源）
+    AESTH_MM,
+    // 第十七轮 D36：模型单位³ → cm³ 的唯一一处换算（明细栏 / 弹窗 / CSV 共用）
+    volToCm3,
+    // 第十七轮 G20：纸面 mm 的剖面线间距 → 模型单位（唯一一处换算）
+    hatchSpacingToModel,
+    // 第十七轮 D33（补）：mm → 模型单位的唯一入口。UI 段（测量工具）也要用，
+    // 所以必须走导出 —— UI 裸引用内核内部标识符会在**加载时**抛 ReferenceError，
+    // 整个脚本挂掉（window.__cad 不存在，所有套件都会报「无汇总行（疑似崩溃）」）。
+    mmToModel,
     // 第十四轮 P3：零件 ↔ spec 片段的唯一序列化入口（specFromState 与「我的零件」库共用）
     partToSpec,
     // P3 制造深化：刀补 / 引入引出 / 顺序优化 的几何内核
@@ -4386,13 +4613,14 @@ ${body}
   const UNIT_MM={mm:1,cm:10,m:1000,inch:25.4,in:25.4};
   // 长度量（会随单位切换换算）。角度量（ang / dir / a1 / a2）刻意不在其中 ——
   // 把 90° 乘 25.4 会把角度标成 2286°。
-  // 第十五轮 D22：hatchSpacing 补进来。它是**长度**（剖面线的线间距），
-  // 之前漏在表外有两个后果：① 切单位时剖面线间距不跟着换算，
-  // ② 它不在 NUM_KEYS 里 → 校验也漏掉它 → spec 里的 "abc" 一路透传到几何层。
-  // hatchAngle 是角度，走 NUM_KEYS 的附加项（只校验、不换算），与本表的语义一致。
+  // 第十五轮 D22 曾把 hatchSpacing 当**长度量**补进本表；第十七轮 G20 又把它移出去了 ——
+  // 它的口径改成了**纸面 mm**（见 HATCH_DEF 的注释），纸面量不随单位换算。
+  // 留在表里反而有害：inch 图纸上新零件的 3mm 会被换算成 0.118，
+  // 于是同一个零件在 inch 下的剖面线比 mm 下密 25.4 倍。
+  // 它仍然参与数值校验（D22 的另一半），见下面 NUM_KEYS 的附加项。
+  // hatchAngle 是角度，只校验不换算，与本表的语义一致。
   const DIM_KEYS=["cx","cy","x","y","w","h","od","id","boltCircle","boltR","module","holeR",
-                  "r","kw","kd","s","d","D","B","l","m","t","thick","filletR","len","off","ar",
-                  "hatchSpacing"];
+                  "r","kw","kd","s","d","D","B","l","m","t","thick","filletR","len","off","ar"];
   // 孔对象（p.holes[]）里的**长度量**字段。
   // 为什么要单独一张表：孔是**嵌套数组**，不在 DIM_KEYS 覆盖的标量字段上，
   // 所以 DIM_KEYS 再怎么加字段也管不到它。第十五轮 G18 给孔加了螺距 `tap`（长度量），
@@ -4437,7 +4665,10 @@ ${body}
   // teeth / nBolts 是「个数」不是长度，所以不在 DIM_KEYS 里，必须单独补上 ——
   // 它们同样能产出退化几何（teeth=0 → 0 顶点折线）。
   // hatchAngle 同理：角度量，只校验不换算（同 ang / dir / a1 / a2）。
-  const NUM_KEYS=new Set(DIM_KEYS.concat(["rot","ang","dir","a1","a2","teeth","nBolts","hatchAngle"]));
+  const NUM_KEYS=new Set(DIM_KEYS.concat(["rot","ang","dir","a1","a2","teeth","nBolts","hatchAngle",
+    // 第十七轮 G20：hatchSpacing 已从 DIM_KEYS 移出（纸面量，不换算），
+    // 但它仍然要参与数值校验 —— 间距 0 / 非数会让 hatchLines 静默返回空数组。
+    "hatchSpacing"]));
   // 标注样式扩到 6 种，新增两个**国标符号**（第十五轮 P2 / G16）：
   //   roughness —— 表面粗糙度符号（GB/T 131），几何与文字都靠 dimGeom 生成；
   //   datum     —— 基准符号（GB/T 1182），实心三角 + 引线 + 方框。
@@ -4581,6 +4812,11 @@ ${body}
     // 手动标注：默认放在原点下方，避开默认法兰（OD120 → 半径 60）。
     // style 决定用哪几组字段；未被当前 style 用到的字段留着不删，
     // 这样在样式之间来回切换不会把已填好的数值丢掉。
+    // ⚠ 第十七轮 D33 复核：这里的 cx/cy/len/off 都是**模型单位的默认内容**，
+    //   与同函数的 plate w:120 / shaft r:30 同一性质 —— 用户新建后本来就要改。
+    //   defaultPart 是内核函数、签名里没有 units，折算它就等于让「默认零件尺寸」
+    //   随单位变，那会把「新建一块板」在 inch 下变成 4.7×3.1 inch 的板，反而更难用。
+    //   所以**这一处刻意不折算**，与全文件其它 defaultPart 默认值保持一致。
     if(type==="dim")return {...base,style:"linear",cx:-50,cy:-95,len:100,ang:0,off:-18,
       r:25,dir:45,a1:0,a2:90,ar:30,text:"",rough:"basic",out3d:false,autoDim:false};
     // 自由几何（DXF 导入载体）：默认一个空的正方形示例，方便手动试验
@@ -4802,7 +5038,7 @@ ${body}
           <input type="checkbox" data-k="hatch" ${p.hatch?"checked":""}> 启用（孔 / 内腔自动不剖）</label></div>`;
       if(p.hatch){
         rows+=num("剖面角 °","hatchAngle",p.hatchAngle!==undefined?p.hatchAngle:CadCore.HATCH_DEF.angle)
-             +num("剖面间距","hatchSpacing",p.hatchSpacing!==undefined?p.hatchSpacing:CadCore.HATCH_DEF.spacing);
+             +num("剖面间距 mm","hatchSpacing",p.hatchSpacing!==undefined?p.hatchSpacing:CadCore.HATCH_DEF.spacing);
       }
     }
     // 快速旋转（G8）：旋转本工具是「填数字」而不是「拖手柄」，
@@ -5292,7 +5528,7 @@ ${body}
       // 剖面线：一帧内现算平行线并一次性 stroke。
       // 线宽 1 而不是 1.4：剖面线必须比轮廓淡一档，否则密集细线会把轮廓吃掉。
       else if(p.kind==="hatch"){
-        const HL=CadCore.hatchLines(p.loops,p.angle,p.spacing);
+        const HL=CadCore.hatchLines(p.loops,p.angle,CadCore.hatchSpacingToModel(p.spacing,UNIT_MM[state.units]||1));
         if(HL.length){
           ctx.lineWidth=sel?2.2:1;
           ctx.beginPath();
@@ -6325,7 +6561,9 @@ ${body}
       seq++;
       const qty=p.qty||1;const pr=CadCore.partVolume(p);
       const mat=partDensity(p,defMat);
-      const V=pr.volume/1000;const unit=V*mat;const m=unit*qty;totM+=m;
+      // 第十七轮 D36：体积是**模型单位³**，必须按当前单位折成 cm³（原来写死 /1000）。
+      const V=CadCore.volToCm3(pr.volume,UNIT_MM[state.units]||1);
+      const unit=V*mat;const m=unit*qty;totM+=m;
       const Vt=V>0?V.toFixed(2):"无",Ut=V>0?unit.toFixed(1):"无",Mt=V>0?m.toFixed(1):"无";
       const mtxt=p.mat?`${matName(+p.mat)} ${mat}`:`<span style="color:var(--ink-2)">默认 ${defMat}</span>`;
       rows+=`<tr>
@@ -6358,7 +6596,9 @@ ${body}
       seq++;
       const qty=p.qty||1;const pr=CadCore.partVolume(p);
       const mat=partDensity(p,defMat);
-      const V=pr.volume/1000;const unit=V*mat;const m=unit*qty;totM+=m;
+      // 第十七轮 D36：体积是**模型单位³**，必须按当前单位折成 cm³（原来写死 /1000）。
+      const V=CadCore.volToCm3(pr.volume,UNIT_MM[state.units]||1);
+      const unit=V*mat;const m=unit*qty;totM+=m;
       const nm=JSON.stringify(p._name||TYPE_LABEL[p.type]||"");
       const mt=JSON.stringify(p.mat?`${matName(+p.mat)} ${mat}`:`默认 ${defMat}`);
       lines.push(`${seq},${nm},${JSON.stringify(TYPE_LABEL[p.type]||p.type)},${mt},${JSON.stringify(partSpec(p))},${qty},${V>0?V.toFixed(2):""},${V>0?unit.toFixed(1):""},${V>0?m.toFixed(1):""}`);
@@ -6920,11 +7160,13 @@ ${body}
   // 导入结果 → geom 零件（CadCore.dxfToGeomParts 已按源图层分组）。
   // 这里只负责「落到 state / 出报告 / 进撤销栈」。
   function importDXFText(text,fileName){
-    let doc;
-    try{doc=CadCore.parseDXF(text);}
-    catch(e){toast("DXF 解析失败："+(e&&e.message||e));return null;}
-    if(!doc.entities.length){toast("这个 DXF 的 ENTITIES 段是空的，没有可导入的实体");return null;}
-    const r=CadCore.dxfToGeomParts(doc,{units:state.units});
+    let doc,r;
+    try{
+      doc=CadCore.parseDXF(text);
+      if(!doc.entities.length){toast("这个 DXF 的 ENTITIES 段是空的，没有可导入的实体");return null;}
+      r=CadCore.dxfToGeomParts(doc,{units:state.units});
+    }
+    catch(e){toast("DXF 导入失败："+(e&&e.message||e));return null;}
     if(!r.parts.length){toast("DXF 里没有可识别的几何实体");return null;}
     r.parts.forEach(p=>{p._id=UID();state.parts.push(p);});
     setSel(r.parts.map(p=>p._id));
@@ -6960,6 +7202,11 @@ ${body}
   $("dxfInput").addEventListener("change",e=>{
     const inp=e.target,f=inp.files&&inp.files[0];
     if(!f)return;
+    if(f.size>MAX_DXF_IMPORT_BYTES){
+      inp.value="";
+      toast("DXF 文件超过 10 MiB 上限；请拆分图纸后导入");
+      return;
+    }
     const fr=new FileReader();
     fr.onload=()=>{importDXFText(String(fr.result),f.name);inp.value="";};
     fr.onerror=()=>{toast("读取文件失败");inp.value="";};
@@ -7010,7 +7257,8 @@ ${body}
         // 第十六轮 G19：把纸面线宽**写出来**。以前这个数只活在注释里
         //（「打印默认轮廓 0.25mm」），而且与实测不符 —— 实际是 0.25/k。
         // 用户看不见、也没法核对。现在它是可读的一行，且与出图比例无关（D29 修好后）。
-        + `<div>线宽组 粗实线 <b>${r4(printOpts.lineWidthMM||0.5)} mm</b> · 细实线 ${r4((printOpts.lineWidthMM||0.5)*CadCore.THIN_RATIO)} mm（GB/T 4457.4，细线 = 粗线一半；线宽不随出图比例变化）</div>`;
+        + `<div>线宽组 粗实线 <b>${r4(printOpts.lineWidthMM||0.5)} mm</b> · 细实线 ${r4((printOpts.lineWidthMM||0.5)*CadCore.THIN_RATIO)} mm（GB/T 4457.4，细线 = 粗线一半；线宽不随出图比例变化）</div>`
+        + `<div>剖面线间距 <b>${r4(CadCore.HATCH_DEF.spacing)} mm（纸面）</b>：按纸面给定，不随出图比例变化（第十七轮 G20）</div>`;
     if(P.tiled)h+=`<div>分幅：<b>${P.cols} 列 × ${P.rows} 行 = ${P.sheets.length} 页</b></div>`;
     if(P.overflow&&!P.tiled)h+=`<div class="warn">内容超出可打印区，只出第一张会被裁掉 —— 建议改用「自动分幅平铺」</div>`;
     h+=`<div style="color:var(--muted)">输出为矢量图，在打印对话框里选「另存为 PDF」即得矢量 PDF（无限放大不糊）</div>`;
@@ -7142,7 +7390,13 @@ ${body}
       const len=Math.hypot(b[0]-a[0],b[1]-a[1]);
       const ang=Math.atan2(b[1]-a[1],b[0]-a[0])/D2R;
       np=Object.assign(defaultPart("dim"),{style:"linear",cx:r4(a[0]),cy:r4(a[1]),
-        len:r4(len),ang:r4(ang),off:-8,text:"",_name:`测量 ${r4(len)}`});
+        len:r4(len),ang:r4(ang),
+        // 第十七轮 D33（补）：尺寸线偏置 8 是 mm 口径的观感常量 —— 与 autoDims 的
+        // dimOff/dimOffSmall 同一族。写死 -8 时 inch 图上量完一条边，标注会落到
+        // 8 inch = 203mm 之外（比零件还远）。走 CadCore.mmToModel 而不是裸算式：
+        // UI 段不许裸引用内核标识符（那种错在**加载时**就整页崩）。
+        off:-CadCore.mmToModel(CadCore.AESTH_MM.measOff,UNIT_MM[state.units]||1),
+        text:"",_name:`测量 ${r4(len)}`});
     } else if(measure.mode==="angle"){
       const [a,vx,b]=measure.pts;
       const a1=Math.atan2(a[1]-vx[1],a[0]-vx[0])/D2R;
@@ -7154,9 +7408,15 @@ ${body}
         text:"",_name:`测量 R${v.r}`});
     } else {
       const c=v.centroid;
+      // 第十七轮 D33（补）：文字下限 3 是 mm 口径的观感常量（与 symTextMin / tbTextMin 同族）。
+      // 0.06 是「字高 ≈ 面积开方的 6%」的**比例**，不是 mm 常量，故不折算。
+      // 对比同段的 `Math.max(rr,1)`：那是「半径必须为正」的退化守卫，不是观感常量 ——
+      // 全文件的 Math.max(x,1) 一律保持模型单位，只折算真正按 mm 定的那几个下限。
+      const muf=UNIT_MM[state.units]||1;
       np=Object.assign(defaultPart("geom"),{cx:c[0],cy:c[1],layer:"Dim",_name:`面积 ${v.area}`,
         geom:[{kind:"text",p:[0,0],value:`A=${v.area} P=${v.perimeter}`,
-          height:r4(Math.max(3,Math.sqrt(Math.max(v.area,0))*0.06)),layer:"Dim"}]});
+          height:r4(Math.max(CadCore.mmToModel(CadCore.AESTH_MM.measTextMin,muf),
+            Math.sqrt(Math.max(v.area,0))*0.06)),layer:"Dim"}]});
     }
     state.parts.push(np);setSel([np._id]);commit();render();
     toast("已把测量结果记录为图纸标注");
@@ -7371,7 +7631,10 @@ ${body}
     viewLayout:()=>({...CadCore.viewInfo}),
     mesh:()=>tris3d(),
     dimGeom:p=>CadCore.dimGeom(p),
-    autoDims:p=>CadCore.autoDims(p),
+    autoDims:(p,uf)=>CadCore.autoDims(p,uf),
+    // 第十七轮 D33：观感常量总表（mm 口径）。探针从这里回读，不在测试里再抄一份 ——
+    // 抄一份就是又多一处会漂移的口径（与 lwGroups / thinRatio 同一个理由）。
+    aesthMM:()=>Object.assign({},CadCore.AESTH_MM),
     mirrorPrims:(prims,part)=>CadCore.mirrorPrims(prims,part||state.parts[0]),
     partSnapPoints:prims=>primSnapPoints(prims||lastPrims),
     snapMarker:()=>move?move.snapPt:null,
@@ -7417,6 +7680,11 @@ ${body}
       dxfOptChk().forEach(([id,key])=>{const el=$(id);if(el)el.checked=!!dxfOpts[key];});
       return Object.assign({},dxfOpts);},
     toSVG:()=>CadCore.toSVG(state),
+    // 第十七轮 D35：STEP 是「显式单位」格式 —— 长度单位必须由文件自己声明，
+    // 所以「声明写没写上」这件事必须能直接断言，不能只靠导出按钮走下载。
+    // 与 toDXF / toSVG / toGCode 同一做法：纯文本单独可取。
+    toSTEP:(adv)=>adv?CadCore.toSTEPAdvanced(state,state.docName||"CAD"):CadCore.toSTEP(state,state.docName||"CAD"),
+    toSTL:()=>CadCore.toSTL(state,state.docName||"CAD"),
     parseDXF:txt=>CadCore.parseDXF(txt),
     dxfToGeomParts:(doc,opts)=>CadCore.dxfToGeomParts(doc,opts||{units:(state&&state.units)||"mm"}),
     // 第十四轮 P2：G11 的解析器逐个暴露，便于对单条实体做定向断言
@@ -7450,7 +7718,7 @@ ${body}
       const walk=a=>{for(const p of a)if(!CadCore.primFinite(p))n++;};
       for(const p of state.parts){
         try{walk(CadCore.partToPrimitives(p,UNIT_MM[state.units]||1));}catch(e){errs.push(String((e&&e.message)||e).split("\n")[0]);}
-        try{walk(CadCore.autoDims(p));}catch(e){errs.push(String((e&&e.message)||e).split("\n")[0]);}
+        try{walk(CadCore.autoDims(p,UNIT_MM[state.units]||1));}catch(e){errs.push(String((e&&e.message)||e).split("\n")[0]);}
       }
       if(errs.length)throw new Error("degenerateCount 内部抛错："+errs[0]);
       return n;
@@ -7511,6 +7779,9 @@ ${body}
     bomMatValue:()=>{const s=$("bomMat");return s?{value:s.value,selectedIndex:s.selectedIndex,
       options:Array.from(s.options).map(o=>o.value)}:null;},
     defaultDensity:()=>DEFAULT_DENSITY,
+    // 第十七轮 D36：体积换算与「质量三处一致」要能单独断言
+    volToCm3:(v,uf)=>CadCore.volToCm3(v,uf),
+    partVolume:p=>CadCore.partVolume(p),
     // 第十五轮 G18：螺纹孔（GB/T 4459.1）
     threadMajorR:(r,p)=>CadCore.threadMajorR(r,p),
     threadCallout:(r,p)=>CadCore.threadCallout(r,p),
@@ -7562,6 +7833,9 @@ ${body}
     HATCH_TYPES:CadCore.HATCH_TYPES,
     // hatchLines 是纯函数：直接喂闭环多边形即可断言裁剪结果
     hatchLines:(loops,angle,spacing)=>CadCore.hatchLines(loops,angle,spacing),
+    // 第十七轮 G20：剖面线间距是**纸面 mm**，进模型空间要按分母折算
+    // （打印 → P.scale；屏幕 / DXF / 导出 SVG → uf）。探针从这里回读，不另抄一份。
+    hatchSpacingToModel:(mm,denom)=>CadCore.hatchSpacingToModel(mm,denom),
     // 从图元里提取可用于剖面线的闭环（复用 G-code 的串链器）
     hatchLoopsOf:prims=>CadCore.hatchLoopsOf(prims||lastPrims),
     // 指定零件的剖面线闭环：验证「圆角板 = 8 直线 + 4 弧」「带孔板 = 外框 + 2 孔」这类结构
@@ -7574,7 +7848,7 @@ ${body}
     hatchCounts:()=>{
       const hl=CadCore.hatchLines;
       const prims=lastPrims.filter(p=>p.kind==="hatch");
-      const n=prims.reduce((s,p)=>s+hl(p.loops,p.angle,p.spacing).length,0);
+      const n=prims.reduce((s,p)=>s+hl(p.loops,p.angle,CadCore.hatchSpacingToModel(p.spacing,UNIT_MM[state.units]||1)).length,0);
       const dxf=(CadCore.toDXF(state).match(/^LINE$/gm)||[]).length;
       const svg=(CadCore.toSVG(state).match(/<line /g)||[]).length;
       return {canvas:n,dxf,svg};
